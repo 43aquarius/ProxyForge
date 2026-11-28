@@ -1,0 +1,9 @@
+/target
+/dist
+/data
+config.toml
+*.db
+*.db-shm
+*.db-wal
+*.exe
+sing-box

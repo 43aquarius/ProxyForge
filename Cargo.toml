@@ -1,0 +1,75 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pf-core",
+    "crates/pf-parser",
+    "crates/pf-collector",
+    "crates/pf-converter",
+    "crates/pf-checker",
+    "crates/pf-publisher",
+    "crates/pf-storage",
+    "crates/pf-engine",
+    "crates/pf-server",
+    "crates/pf-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["ProxyForge Contributors"]
+
+[workspace.dependencies]
+# 异步与并发
+tokio = { version = "1.40", features = ["full"] }
+async-trait = "0.1"
+futures = "0.3"
+dashmap = "6.1"
+
+# 序列化与配置
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+toml = "0.8"
+
+# 解析、模板与工具
+thiserror = "2.0"
+anyhow = "1.0"
+bitflags = { version = "2.6", features = ["serde"] }
+blake3 = "1.5"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks", "stream"] }
+base64 = "0.22"
+url = "2.5"
+percent-encoding = "2.3"
+regex = "1.10"
+minijinja = "2.3"
+hex = "0.4"
+
+# 检测、GeoIP 与临时文件 (M4)
+maxminddb = "0.24"
+tempfile = "3.13"
+
+# CLI、调度与发布 (M5)
+clap = { version = "4.5", features = ["derive", "env"] }
+cron = "0.12"
+
+# 存储与 Web 服务 (M6)
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite", "chrono", "migrate"] }
+axum = { version = "0.7", features = ["ws"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+rust-embed = "8.5"
+mime_guess = "2.0"
+
+# 内部 Crate 引用
+pf-core = { path = "crates/pf-core" }
+pf-parser = { path = "crates/pf-parser" }
+pf-collector = { path = "crates/pf-collector" }
+pf-converter = { path = "crates/pf-converter" }
+pf-checker = { path = "crates/pf-checker" }
+pf-publisher = { path = "crates/pf-publisher" }
+pf-storage = { path = "crates/pf-storage" }
+pf-engine = { path = "crates/pf-engine" }
+pf-server = { path = "crates/pf-server" }

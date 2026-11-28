@@ -1,0 +1,71 @@
+version = 1
+
+# 默认免配代理即可运行：启动时 1~2 秒并发竞速锁定最快国内镜像 + 本地发现缓存。
+# 如本机已有代理且希望加速 GitHub API 仓库发现，可取消下行注释：
+# proxy_url = "http://127.0.0.1:7890"
+
+[checker]
+channel_capacity = 4096
+tcp_concurrency = 1000
+alive_concurrency = 250
+speed_concurrency = 48
+unlock_concurrency = 64
+# 每轮单常驻 sing-box 内核载入 400 个洗牌候选节点，持续推进直到凑齐 target_nodes
+max_singbox_nodes = 400
+# 达到 250 个真实可用节点后提前收尾（设为 0 表示全量检测）
+target_nodes = 250
+tcp_timeout_ms = 1200
+alive_timeout_ms = 4500
+speed_timeout_ms = 5000
+speed_max_bytes = 2097152
+enable_unlock = true
+enable_speed = true
+# 0.0 表示保留全部通过 L2 204 测活的真实可用节点，并按速率与评分从高到低排序
+min_speed_mbps = 0.0
+singbox_bin = "sing-box.exe"
+geoip_db_path = "./data/GeoLite2-Country.mmdb"
+asn_db_path = "./data/GeoLite2-ASN.mmdb"
+
+# 1. 内置 28 源实测高产公开节点池（约 46,000+ 原始节点，含多个预检精选池，自动竞速最优镜像）
+[[collectors]]
+kind = "auto_pool"
+name = "builtin-high-yield-pool"
+
+# 2. GitHub 活跃节点仓库自动发现（过滤工具仓 + 本地特征缓存复用）
+[[collectors]]
+kind = "github_search"
+name = "gh-auto-discover-clash-v2ray"
+query = "free clash v2ray nodes subscribe"
+max_repos = 8
+
+[[outputs]]
+name = "clash-meta"
+format = "clash"
+filename = "clash.yaml"
+rename_template = "{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms{% if unlocks %} | {{ unlocks }}{% endif %}"
+max_nodes = 300
+
+[[outputs]]
+name = "singbox-json"
+format = "singbox"
+filename = "singbox.json"
+rename_template = "{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms{% if unlocks %} | {{ unlocks }}{% endif %}"
+max_nodes = 300
+
+[[outputs]]
+name = "base64-sub"
+format = "base64"
+filename = "sub.txt"
+rename_template = "{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms{% if unlocks %} | {{ unlocks }}{% endif %}"
+max_nodes = 300
+
+[[publishers]]
+kind = "local"
+dir = "./dist"
+
+[server]
+bind = "0.0.0.0:8080"
+# 本地个人使用默认免鉴权，直接点击面板订阅链接即可打开；如部署到公网请取消下行注释设置密钥：
+# auth_token = "change-me-in-production"
+cron = "0 0 */4 * * *"
+db_path = "sqlite://./data/proxyforge.db?mode=rwc"

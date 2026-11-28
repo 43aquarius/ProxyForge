@@ -1,0 +1,14 @@
+[package]
+name = "pf-storage"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pf-core = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+tracing = { workspace = true }

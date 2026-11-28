@@ -1,0 +1,497 @@
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use minijinja::{context, Environment};
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use pf_core::config::OutputProfile;
+use pf_core::{
+    CheckedNode, Converter, CoreError, CoreResult, Protocol, TransportConfig, UnlockFlags,
+};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+/// 将 ISO 3166-1 两位国家代码转换为国旗 Emoji（参考 subs-check-pro/proxy/rename.go）
+pub fn country_code_to_flag(code: &str) -> String {
+    if code.eq_ignore_ascii_case("UN") {
+        return "🌐".to_string();
+    }
+    let bytes = code.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1].is_ascii_alphabetic() {
+        let c1 = (bytes[0].to_ascii_uppercase() - b'A') as u32 + 0x1F1E6;
+        let c2 = (bytes[1].to_ascii_uppercase() - b'A') as u32 + 0x1F1E6;
+        if let (Some(r1), Some(r2)) = (char::from_u32(c1), char::from_u32(c2)) {
+            return format!("{r1}{r2}");
+        }
+    }
+    "🌐".to_string()
+}
+
+/// 将 64 位解锁位图格式化为紧凑标签（如 "NF+GPT+CL+GM"）
+pub fn format_unlock_tags(flags: UnlockFlags) -> String {
+    let mut tags = Vec::new();
+    if flags.contains(UnlockFlags::NETFLIX) {
+        tags.push("NF");
+    }
+    if flags.contains(UnlockFlags::DISNEY_PLUS) {
+        tags.push("D+");
+    }
+    if flags.contains(UnlockFlags::YOUTUBE_PREM) {
+        tags.push("YT");
+    }
+    if flags.contains(UnlockFlags::TIKTOK) {
+        tags.push("TT");
+    }
+    if flags.contains(UnlockFlags::OPENAI) {
+        tags.push("GPT");
+    }
+    if flags.contains(UnlockFlags::CLAUDE) {
+        tags.push("CL");
+    }
+    if flags.contains(UnlockFlags::GEMINI) {
+        tags.push("GM");
+    }
+    tags.join("/")
+}
+
+pub fn render_display_name(node: &CheckedNode, template: &str) -> String {
+    let mut env = Environment::new();
+    if env.add_template("name", template).is_err() {
+        return node.node.name.clone();
+    }
+    let country = node.result.country_code.as_deref().unwrap_or("UN");
+    let flag = country_code_to_flag(country);
+    let speed = format!("{:.1}", node.result.download_mbps.unwrap_or(0.0));
+    let latency = node
+        .result
+        .http_latency_ms
+        .or(node.result.tcp_latency_ms)
+        .unwrap_or(0);
+    let unlocks = format_unlock_tags(node.result.unlocks);
+    let ip_type = format!("{:?}", node.result.ip_type);
+
+    env.get_template("name")
+        .and_then(|t| {
+            t.render(context! {
+                flag => flag,
+                country => country,
+                speed => speed,
+                latency => latency,
+                unlocks => unlocks,
+                ip_type => ip_type,
+                name => &node.node.name,
+            })
+        })
+        .unwrap_or_else(|_| node.node.name.clone())
+}
+
+/// 生成全局唯一的节点名称（自动为重名节点追加 #2、#3，避免 Clash / Sing-box 报 duplicate name）
+fn unique_name(
+    item: &CheckedNode,
+    profile: &OutputProfile,
+    seen: &mut HashMap<String, usize>,
+) -> String {
+    let base = match &profile.rename_template {
+        Some(tpl) => render_display_name(item, tpl),
+        None => item
+            .display_name
+            .clone()
+            .unwrap_or_else(|| item.node.name.clone()),
+    };
+    let clean = base.trim().replace('\n', " ");
+    let base_name = if clean.is_empty() {
+        format!("{}:{}", item.node.server, item.node.port)
+    } else {
+        clean
+    };
+
+    let counter = seen.entry(base_name.clone()).or_insert(0);
+    *counter += 1;
+    if *counter == 1 {
+        base_name
+    } else {
+        format!("{base_name} #{}", *counter)
+    }
+}
+
+pub struct ClashConverter;
+
+impl Converter for ClashConverter {
+    fn format_id(&self) -> &'static str {
+        "clash"
+    }
+
+    fn convert(&self, nodes: &[CheckedNode], profile: &OutputProfile) -> CoreResult<String> {
+        let limit = profile.max_nodes.unwrap_or(nodes.len());
+        let mut proxies = Vec::new();
+        let mut proxy_names = Vec::new();
+        let mut seen_names = HashMap::new();
+
+        for item in nodes.iter().take(limit) {
+            let name = unique_name(item, profile, &mut seen_names);
+            let mut map = Map::new();
+            map.insert("name".into(), Value::String(name.clone()));
+            map.insert("server".into(), Value::String(item.node.server.clone()));
+            map.insert("port".into(), Value::Number(item.node.port.into()));
+
+            match &item.node.protocol {
+                Protocol::Shadowsocks {
+                    method, password, ..
+                } => {
+                    map.insert("type".into(), Value::String("ss".into()));
+                    map.insert("cipher".into(), Value::String(method.clone()));
+                    map.insert("password".into(), Value::String(password.clone()));
+                }
+                Protocol::Vmess {
+                    uuid,
+                    alter_id,
+                    security,
+                } => {
+                    map.insert("type".into(), Value::String("vmess".into()));
+                    map.insert("uuid".into(), Value::String(uuid.clone()));
+                    map.insert("alterId".into(), Value::Number((*alter_id).into()));
+                    map.insert("cipher".into(), Value::String(security.clone()));
+                }
+                Protocol::Vless { uuid, flow, .. } => {
+                    map.insert("type".into(), Value::String("vless".into()));
+                    map.insert("uuid".into(), Value::String(uuid.clone()));
+                    if let Some(f) = flow.as_deref().filter(|s| !s.is_empty()) {
+                        map.insert("flow".into(), Value::String(f.to_string()));
+                    }
+                }
+                Protocol::Trojan { password } => {
+                    map.insert("type".into(), Value::String("trojan".into()));
+                    map.insert("password".into(), Value::String(password.clone()));
+                }
+                Protocol::Hysteria2 {
+                    password,
+                    obfs,
+                    obfs_password,
+                    ..
+                } => {
+                    map.insert("type".into(), Value::String("hysteria2".into()));
+                    map.insert("password".into(), Value::String(password.clone()));
+                    if let Some(o) = obfs.as_deref().filter(|s| !s.is_empty()) {
+                        map.insert("obfs".into(), Value::String(o.to_string()));
+                    }
+                    if let Some(op) = obfs_password.as_deref().filter(|s| !s.is_empty()) {
+                        map.insert("obfs-password".into(), Value::String(op.to_string()));
+                    }
+                }
+                Protocol::Tuic { uuid, password, .. } => {
+                    map.insert("type".into(), Value::String("tuic".into()));
+                    map.insert("uuid".into(), Value::String(uuid.clone()));
+                    map.insert("password".into(), Value::String(password.clone()));
+                }
+            }
+
+            if let Some(tls) = &item.node.tls {
+                map.insert("tls".into(), Value::Bool(tls.enabled));
+                if let Some(sni) = tls.sni.as_deref().filter(|s| !s.is_empty()) {
+                    map.insert("servername".into(), Value::String(sni.to_string()));
+                }
+                map.insert("skip-cert-verify".into(), Value::Bool(tls.insecure));
+                if let Some(fp) = tls.fingerprint.as_deref().filter(|s| !s.is_empty()) {
+                    map.insert("client-fingerprint".into(), Value::String(fp.to_string()));
+                }
+                if let Some(reality) = &tls.reality {
+                    if !reality.public_key.is_empty() {
+                        let mut ro = Map::new();
+                        ro.insert("public-key".into(), Value::String(reality.public_key.clone()));
+                        if let Some(sid) = reality.short_id.as_deref().filter(|s| !s.is_empty()) {
+                            ro.insert("short-id".into(), Value::String(sid.to_string()));
+                        }
+                        map.insert("reality-opts".into(), Value::Object(ro));
+                    }
+                }
+            }
+
+            if let Some(transport) = &item.node.transport {
+                match transport {
+                    TransportConfig::Ws { path, headers } => {
+                        map.insert("network".into(), Value::String("ws".into()));
+                        let mut ws = Map::new();
+                        ws.insert("path".into(), Value::String(path.clone()));
+                        if !headers.is_empty() {
+                            ws.insert("headers".into(), json!(headers));
+                        }
+                        map.insert("ws-opts".into(), Value::Object(ws));
+                    }
+                    TransportConfig::Grpc { service_name } => {
+                        map.insert("network".into(), Value::String("grpc".into()));
+                        map.insert(
+                            "grpc-opts".into(),
+                            json!({ "grpc-service-name": service_name }),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+
+            proxy_names.push(name);
+            proxies.push(Value::Object(map));
+        }
+
+        let group_proxies = if proxy_names.is_empty() {
+            vec!["DIRECT".to_string()]
+        } else {
+            proxy_names
+        };
+
+        let doc = json!({
+            "mixed-port": 7890,
+            "allow-lan": false,
+            "mode": "rule",
+            "proxies": proxies,
+            "proxy-groups": [
+                {
+                    "name": "ProxyForge-Auto",
+                    "type": "url-test",
+                    "proxies": group_proxies,
+                    "url": "http://www.gstatic.com/generate_204",
+                    "interval": 300
+                }
+            ],
+            "rules": [
+                "MATCH,ProxyForge-Auto"
+            ]
+        });
+
+        serde_yaml::to_string(&doc).map_err(|e| CoreError::Convert {
+            format: "clash".into(),
+            message: e.to_string(),
+        })
+    }
+}
+
+/// Sing-box 原生 JSON 订阅转换器
+pub struct SingBoxConverter;
+
+impl Converter for SingBoxConverter {
+    fn format_id(&self) -> &'static str {
+        "singbox"
+    }
+
+    fn convert(&self, nodes: &[CheckedNode], profile: &OutputProfile) -> CoreResult<String> {
+        let limit = profile.max_nodes.unwrap_or(nodes.len());
+        let mut outbounds = Vec::new();
+        let mut tags = Vec::new();
+        let mut seen_names = HashMap::new();
+
+        for item in nodes.iter().take(limit) {
+            let tag = unique_name(item, profile, &mut seen_names);
+            let mut m = Map::new();
+            m.insert("tag".into(), Value::String(tag.clone()));
+            m.insert("server".into(), Value::String(item.node.server.clone()));
+            m.insert("server_port".into(), Value::Number(item.node.port.into()));
+
+            match &item.node.protocol {
+                Protocol::Shadowsocks {
+                    method, password, ..
+                } => {
+                    m.insert("type".into(), Value::String("shadowsocks".into()));
+                    m.insert("method".into(), Value::String(method.clone()));
+                    m.insert("password".into(), Value::String(password.clone()));
+                }
+                Protocol::Vmess {
+                    uuid,
+                    alter_id,
+                    security,
+                } => {
+                    m.insert("type".into(), Value::String("vmess".into()));
+                    m.insert("uuid".into(), Value::String(uuid.clone()));
+                    m.insert("alter_id".into(), Value::Number((*alter_id).into()));
+                    m.insert("security".into(), Value::String(security.clone()));
+                }
+                Protocol::Vless { uuid, flow, .. } => {
+                    m.insert("type".into(), Value::String("vless".into()));
+                    m.insert("uuid".into(), Value::String(uuid.clone()));
+                    if let Some(f) = flow.as_deref().filter(|s| !s.is_empty()) {
+                        m.insert("flow".into(), Value::String(f.to_string()));
+                    }
+                }
+                Protocol::Trojan { password } => {
+                    m.insert("type".into(), Value::String("trojan".into()));
+                    m.insert("password".into(), Value::String(password.clone()));
+                }
+                Protocol::Hysteria2 { password, .. } => {
+                    m.insert("type".into(), Value::String("hysteria2".into()));
+                    m.insert("password".into(), Value::String(password.clone()));
+                }
+                Protocol::Tuic { uuid, password, .. } => {
+                    m.insert("type".into(), Value::String("tuic".into()));
+                    m.insert("uuid".into(), Value::String(uuid.clone()));
+                    m.insert("password".into(), Value::String(password.clone()));
+                }
+            }
+
+            if let Some(tls) = &item.node.tls {
+                let mut tm = Map::new();
+                tm.insert("enabled".into(), Value::Bool(tls.enabled));
+                if let Some(sni) = tls.sni.as_deref().filter(|s| !s.is_empty()) {
+                    tm.insert("server_name".into(), Value::String(sni.to_string()));
+                }
+                tm.insert("insecure".into(), Value::Bool(tls.insecure));
+                m.insert("tls".into(), Value::Object(tm));
+            }
+
+            if let Some(TransportConfig::Ws { path, headers }) = &item.node.transport {
+                m.insert(
+                    "transport".into(),
+                    json!({ "type": "ws", "path": path, "headers": headers }),
+                );
+            }
+
+            tags.push(tag);
+            outbounds.push(Value::Object(m));
+        }
+
+        let group_tags = if tags.is_empty() {
+            vec!["direct".to_string()]
+        } else {
+            tags
+        };
+
+        let mut all_outbounds = vec![
+            json!({
+                "type": "urltest",
+                "tag": "ProxyForge-Auto",
+                "outbounds": group_tags,
+                "url": "http://www.gstatic.com/generate_204",
+                "interval": "5m"
+            }),
+            json!({ "type": "direct", "tag": "direct" }),
+        ];
+        all_outbounds.extend(outbounds);
+
+        let doc = json!({
+            "inbounds": [{ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890 }],
+            "outbounds": all_outbounds,
+            "route": { "final": "ProxyForge-Auto" }
+        });
+
+        serde_json::to_string_pretty(&doc).map_err(|e| CoreError::Convert {
+            format: "singbox".into(),
+            message: e.to_string(),
+        })
+    }
+}
+
+/// 通用 Base64 URI 订阅转换器（兼容 v2rayN / Shadowrocket / Nekoray）
+pub struct Base64Converter;
+
+impl Converter for Base64Converter {
+    fn format_id(&self) -> &'static str {
+        "base64"
+    }
+
+    fn convert(&self, nodes: &[CheckedNode], profile: &OutputProfile) -> CoreResult<String> {
+        let limit = profile.max_nodes.unwrap_or(nodes.len());
+        let mut lines = Vec::new();
+        let mut seen_names = HashMap::new();
+
+        for item in nodes.iter().take(limit) {
+            let name = unique_name(item, profile, &mut seen_names);
+            let encoded_name = utf8_percent_encode(&name, NON_ALPHANUMERIC).to_string();
+            let sni = item
+                .node
+                .tls
+                .as_ref()
+                .and_then(|t| t.sni.as_deref())
+                .unwrap_or("");
+
+            let uri = match &item.node.protocol {
+                Protocol::Shadowsocks {
+                    method, password, ..
+                } => {
+                    let cred = STANDARD.encode(format!("{method}:{password}"));
+                    format!(
+                        "ss://{cred}@{}:{}#{encoded_name}",
+                        item.node.server, item.node.port
+                    )
+                }
+                Protocol::Vless { uuid, .. } => format!(
+                    "vless://{uuid}@{}:{}?security=tls&sni={sni}#{encoded_name}",
+                    item.node.server, item.node.port
+                ),
+                Protocol::Trojan { password } => format!(
+                    "trojan://{password}@{}:{}?sni={sni}#{encoded_name}",
+                    item.node.server, item.node.port
+                ),
+                Protocol::Hysteria2 { password, .. } => format!(
+                    "hysteria2://{password}@{}:{}?sni={sni}#{encoded_name}",
+                    item.node.server, item.node.port
+                ),
+                Protocol::Tuic { uuid, password, .. } => format!(
+                    "tuic://{uuid}:{password}@{}:{}?sni={sni}#{encoded_name}",
+                    item.node.server, item.node.port
+                ),
+                Protocol::Vmess {
+                    uuid,
+                    alter_id,
+                    security,
+                } => {
+                    let v = json!({
+                        "v": "2",
+                        "ps": name,
+                        "add": item.node.server,
+                        "port": item.node.port,
+                        "id": uuid,
+                        "aid": alter_id,
+                        "scy": security,
+                        "net": "tcp",
+                        "tls": if item.node.tls.as_ref().is_some_and(|t| t.enabled) { "tls" } else { "" },
+                        "sni": sni
+                    });
+                    format!("vmess://{}", STANDARD.encode(v.to_string()))
+                }
+            };
+            lines.push(uri);
+        }
+
+        Ok(STANDARD.encode(lines.join("\n")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pf_core::NodeIR;
+    use std::sync::Arc;
+
+    #[test]
+    fn test_flag_and_unique_names() {
+        assert_eq!(country_code_to_flag("US"), "🇺🇸");
+        assert_eq!(country_code_to_flag("JP"), "🇯🇵");
+        assert_eq!(country_code_to_flag("UN"), "🌐");
+        assert_eq!(country_code_to_flag("???"), "🌐");
+
+        let n1 = CheckedNode::new(Arc::new(NodeIR {
+            fingerprint: [1u8; 32],
+            name: "a".into(),
+            source: "t".into(),
+            server: "1.1.1.1".into(),
+            port: 443,
+            protocol: Protocol::Trojan { password: "p1".into() },
+            tls: None,
+            transport: None,
+        }));
+        let n2 = CheckedNode::new(Arc::new(NodeIR {
+            fingerprint: [2u8; 32],
+            name: "b".into(),
+            source: "t".into(),
+            server: "2.2.2.2".into(),
+            port: 443,
+            protocol: Protocol::Trojan { password: "p2".into() },
+            tls: None,
+            transport: None,
+        }));
+        let profile = OutputProfile {
+            name: "clash".into(),
+            format: "clash".into(),
+            filename: "clash.yaml".into(),
+            rename_template: Some("{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms".into()),
+            max_nodes: None,
+        };
+        let yaml = ClashConverter.convert(&[n1, n2], &profile).unwrap();
+        assert!(yaml.contains("UN | 0.0Mbps | 0ms #2"));
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "pf-checker"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pf-core = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+maxminddb = { workspace = true }
+tempfile = { workspace = true }

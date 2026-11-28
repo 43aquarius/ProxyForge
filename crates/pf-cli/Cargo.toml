@@ -1,0 +1,20 @@
+[package]
+name = "pf-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "proxyforge"
+path = "src/main.rs"
+
+[dependencies]
+pf-core = { workspace = true }
+pf-engine = { workspace = true }
+pf-server = { workspace = true }
+pf-storage = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+toml = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

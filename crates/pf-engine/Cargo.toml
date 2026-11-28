@@ -1,0 +1,18 @@
+[package]
+name = "pf-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pf-core = { workspace = true }
+pf-parser = { workspace = true }
+pf-collector = { workspace = true }
+pf-checker = { workspace = true }
+pf-converter = { workspace = true }
+pf-publisher = { workspace = true }
+pf-storage = { workspace = true }
+tokio = { workspace = true }
+chrono = { workspace = true }
+cron = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }

@@ -1,0 +1,250 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    /// 可选上游采集代理（例如 "http://127.0.0.1:7890"），默认留空即可通过启动镜像竞速直连
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub collectors: Vec<CollectorConfig>,
+    #[serde(default)]
+    pub checker: CheckerConfig,
+    #[serde(default)]
+    pub outputs: Vec<OutputProfile>,
+    #[serde(default)]
+    pub publishers: Vec<PublisherConfig>,
+    #[serde(default)]
+    pub server: ServerConfig,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CollectorConfig {
+    AutoPool {
+        name: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    HttpSub {
+        name: String,
+        url: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    WebFuzz {
+        name: String,
+        url: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    TelegramChannel {
+        name: String,
+        channel: String,
+        #[serde(default = "default_max_pages")]
+        max_pages: usize,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    GithubSearch {
+        name: String,
+        query: String,
+        #[serde(default = "default_max_repos")]
+        max_repos: usize,
+        token_env: Option<String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_max_pages() -> usize {
+    3
+}
+fn default_max_repos() -> usize {
+    8
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckerConfig {
+    #[serde(default = "default_channel_capacity")]
+    pub channel_capacity: usize,
+    #[serde(default = "default_tcp_concurrency")]
+    pub tcp_concurrency: usize,
+    #[serde(default = "default_alive_concurrency")]
+    pub alive_concurrency: usize,
+    #[serde(default = "default_unlock_concurrency")]
+    pub unlock_concurrency: usize,
+    #[serde(default = "default_speed_concurrency")]
+    pub speed_concurrency: usize,
+    #[serde(default = "default_batch_size")]
+    pub batch_size: usize,
+    #[serde(default = "default_batch_concurrency")]
+    pub batch_concurrency: usize,
+    /// 单常驻 sing-box 内核一次载入的 L1 最优节点上限（默认 500，按 TCP 延迟择优）
+    #[serde(default = "default_max_singbox_nodes")]
+    pub max_singbox_nodes: usize,
+    /// 达到目标高质量节点数后立即提前收尾（0 表示全量）
+    #[serde(default = "default_target_nodes")]
+    pub target_nodes: usize,
+    #[serde(default = "default_tcp_timeout_ms")]
+    pub tcp_timeout_ms: u64,
+    #[serde(default = "default_alive_timeout_ms")]
+    pub alive_timeout_ms: u64,
+    #[serde(default = "default_speed_timeout_ms")]
+    pub speed_timeout_ms: u64,
+    #[serde(default = "default_speed_max_bytes")]
+    pub speed_max_bytes: usize,
+    #[serde(default = "default_true")]
+    pub enable_unlock: bool,
+    #[serde(default = "default_true")]
+    pub enable_speed: bool,
+    #[serde(default = "default_alive_url")]
+    pub alive_test_url: String,
+    #[serde(default = "default_speed_url")]
+    pub speed_test_url: String,
+    #[serde(default)]
+    pub min_speed_mbps: f32,
+    #[serde(default = "default_singbox_bin")]
+    pub singbox_bin: String,
+    pub geoip_db_path: Option<String>,
+    pub asn_db_path: Option<String>,
+}
+
+impl Default for CheckerConfig {
+    fn default() -> Self {
+        Self {
+            channel_capacity: default_channel_capacity(),
+            tcp_concurrency: default_tcp_concurrency(),
+            alive_concurrency: default_alive_concurrency(),
+            unlock_concurrency: default_unlock_concurrency(),
+            speed_concurrency: default_speed_concurrency(),
+            batch_size: default_batch_size(),
+            batch_concurrency: default_batch_concurrency(),
+            max_singbox_nodes: default_max_singbox_nodes(),
+            target_nodes: default_target_nodes(),
+            tcp_timeout_ms: default_tcp_timeout_ms(),
+            alive_timeout_ms: default_alive_timeout_ms(),
+            speed_timeout_ms: default_speed_timeout_ms(),
+            speed_max_bytes: default_speed_max_bytes(),
+            enable_unlock: true,
+            enable_speed: true,
+            alive_test_url: default_alive_url(),
+            speed_test_url: default_speed_url(),
+            min_speed_mbps: 0.5,
+            singbox_bin: default_singbox_bin(),
+            geoip_db_path: None,
+            asn_db_path: None,
+        }
+    }
+}
+
+fn default_channel_capacity() -> usize {
+    2048
+}
+fn default_tcp_concurrency() -> usize {
+    1000
+}
+fn default_alive_concurrency() -> usize {
+    250
+}
+fn default_unlock_concurrency() -> usize {
+    64
+}
+fn default_speed_concurrency() -> usize {
+    48
+}
+fn default_batch_size() -> usize {
+    500
+}
+fn default_batch_concurrency() -> usize {
+    1
+}
+fn default_max_singbox_nodes() -> usize {
+    500
+}
+fn default_target_nodes() -> usize {
+    150
+}
+fn default_tcp_timeout_ms() -> u64 {
+    900
+}
+fn default_alive_timeout_ms() -> u64 {
+    2000
+}
+fn default_speed_timeout_ms() -> u64 {
+    2000
+}
+fn default_speed_max_bytes() -> usize {
+    2 * 1024 * 1024
+}
+fn default_alive_url() -> String {
+    "http://www.gstatic.com/generate_204".to_string()
+}
+fn default_speed_url() -> String {
+    "https://speed.cloudflare.com/__down?bytes=2097152".to_string()
+}
+fn default_singbox_bin() -> String {
+    "sing-box".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutputProfile {
+    pub name: String,
+    pub format: String,
+    pub filename: String,
+    pub rename_template: Option<String>,
+    pub max_nodes: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PublisherConfig {
+    Local {
+        dir: String,
+    },
+    GithubGist {
+        gist_id: String,
+        token_env: String,
+    },
+    WebDav {
+        url: String,
+        username_env: Option<String>,
+        password_env: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfig {
+    #[serde(default = "default_bind")]
+    pub bind: String,
+    pub auth_token: Option<String>,
+    pub cron: Option<String>,
+    #[serde(default = "default_db_path")]
+    pub db_path: String,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: default_bind(),
+            auth_token: None,
+            cron: None,
+            db_path: default_db_path(),
+        }
+    }
+}
+
+fn default_bind() -> String {
+    "0.0.0.0:8080".to_string()
+}
+fn default_db_path() -> String {
+    "sqlite://./data/proxyforge.db?mode=rwc".to_string()
+}
