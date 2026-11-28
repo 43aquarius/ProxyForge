@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Semaphore};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone, Copy)]
 enum MirrorKind {
@@ -260,7 +260,7 @@ impl Collector for AutoPoolCollector {
                         1usize
                     }
                     Err(e) => {
-                        debug!(source = src_name, error = %e, "auto_pool source skipped");
+                        warn!(source = src_name, error = %e, "auto_pool source failed");
                         0usize
                     }
                 }
@@ -548,6 +548,8 @@ struct GhRepo {
     full_name: String,
     #[serde(default = "default_branch")]
     default_branch: String,
+    #[serde(default)]
+    pushed_at: Option<String>,
 }
 
 fn default_branch() -> String {
@@ -640,6 +642,11 @@ impl GithubSearchCollector {
             return false;
         }
 
+        // P1-9: 文件名黑名单，彻底避免抓取 bad_nodes.txt / dead / blacklist 等坏节点列表
+        let bad_words = ["bad", "dead", "block", "blacklist", "fail", "invalid", "error", "test", "sample", "example"];
+        if bad_words.iter().any(|bw| lower.contains(bw)) {
+            return false;
+        }
         let name_hit = [
             "sub", "node", "clash", "v2ray", "free", "proxy", "list", "merge", "all", "mix",
             "meta", "sing",
@@ -756,7 +763,17 @@ impl Collector for GithubSearchCollector {
 
         let sem = Arc::new(Semaphore::new(6));
         let mut handles = Vec::new();
+        let cutoff = Utc::now() - chrono::Duration::days(30);
         for repo in search.items {
+            // P1-9: 过滤超过 30 天未更新的僵尸仓库
+            if let Some(ref ts) = repo.pushed_at {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
+                    if dt.with_timezone(&Utc) < cutoff {
+                        debug!(repo = %repo.full_name, pushed_at = %ts, "skipping stale repo (>30d)");
+                        continue;
+                    }
+                }
+            }
             let permit = sem.clone().acquire_owned().await.unwrap();
             let client = self.client.clone();
             let tx = tx.clone();
@@ -855,5 +872,85 @@ impl Collector for GithubSearchCollector {
         }
 
         Ok(fetched_files)
+    }
+}
+
+
+/// P1-5: 启动检测 GeoLite2-Country.mmdb / GeoLite2-ASN.mmdb，缺失时复用竞速镜像自动下载
+pub async fn ensure_geoip_databases(
+    country_path: Option<&str>,
+    asn_path: Option<&str>,
+    proxy_url: Option<&str>,
+) {
+    let tasks = [
+        (
+            country_path,
+            "https://raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-Country.mmdb",
+        ),
+        (
+            asn_path,
+            "https://raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-ASN.mmdb",
+        ),
+    ];
+
+    let has_proxy = proxy_url.is_some_and(|s| !s.trim().is_empty());
+    let mut client_opt: Option<reqwest::Client> = None;
+
+    for (path_opt, raw_url) in tasks {
+        let Some(path_str) = path_opt else { continue };
+        let path = Path::new(path_str);
+        if path.exists() {
+            continue;
+        }
+
+        info!(path = %path.display(), "GeoLite2 mmdb missing; downloading via fastest mirror...");
+        let client = client_opt.get_or_insert_with(|| {
+            let ua = std::env::var("PF_USER_AGENT").unwrap_or_else(|_| {
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36".to_string()
+            });
+            let mut b = reqwest::Client::builder()
+                .user_agent(ua)
+                .timeout(Duration::from_secs(25));
+            if let Some(p) = proxy_url.filter(|s| !s.trim().is_empty()) {
+                if let Ok(proxy) = reqwest::Proxy::all(p) {
+                    b = b.proxy(proxy);
+                }
+            }
+            b.build().expect("build mmdb client")
+        });
+
+        let primary = select_fastest_mirror(client, has_proxy).await;
+        let mirrors = if has_proxy {
+            vec![MirrorKind::Direct]
+        } else {
+            vec![primary, MirrorKind::GhFast, MirrorKind::JsDelivrFastly, MirrorKind::Direct]
+        };
+
+        let mut ok = false;
+        let mut last_err = String::new();
+        for m in mirrors {
+            let url = m.rewrite_raw_url(raw_url);
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(bytes) = resp.bytes().await {
+                        if bytes.len() > 100_000 {
+                            if let Some(parent) = path.parent() {
+                                let _ = tokio::fs::create_dir_all(parent).await;
+                            }
+                            if tokio::fs::write(path, &bytes).await.is_ok() {
+                                info!(path = %path.display(), bytes = bytes.len(), mirror = m.label(), "downloaded GeoLite2 mmdb successfully");
+                                ok = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(r) => last_err = format!("HTTP {} ({url})", r.status()),
+                Err(e) => last_err = format!("{e} ({url})"),
+            }
+        }
+        if !ok {
+            warn!(path = %path.display(), error = %last_err, "failed to auto-download GeoLite2 mmdb; falling back to online GeoIP");
+        }
     }
 }

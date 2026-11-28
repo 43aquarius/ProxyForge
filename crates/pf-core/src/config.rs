@@ -88,9 +88,12 @@ pub struct CheckerConfig {
     pub batch_size: usize,
     #[serde(default = "default_batch_concurrency")]
     pub batch_concurrency: usize,
-    /// 单常驻 sing-box 内核一次载入的 L1 最优节点上限（默认 500，按 TCP 延迟择优）
+    /// 单轮常驻 sing-box 内核载入节点数（默认 400）
     #[serde(default = "default_max_singbox_nodes")]
     pub max_singbox_nodes: usize,
+    /// 最大检测轮数（默认 6 轮，0 表示不限轮数直到测完或凑齐 target_nodes）
+    #[serde(default = "default_max_rounds")]
+    pub max_rounds: usize,
     /// 达到目标高质量节点数后立即提前收尾（0 表示全量）
     #[serde(default = "default_target_nodes")]
     pub target_nodes: usize,
@@ -110,7 +113,8 @@ pub struct CheckerConfig {
     pub alive_test_url: String,
     #[serde(default = "default_speed_url")]
     pub speed_test_url: String,
-    #[serde(default)]
+    /// 最低实测下载速率门槛（默认 0.5 Mbps，过滤 0.0Mbps 无效/极慢节点）
+    #[serde(default = "default_min_speed_mbps")]
     pub min_speed_mbps: f32,
     #[serde(default = "default_singbox_bin")]
     pub singbox_bin: String,
@@ -129,6 +133,7 @@ impl Default for CheckerConfig {
             batch_size: default_batch_size(),
             batch_concurrency: default_batch_concurrency(),
             max_singbox_nodes: default_max_singbox_nodes(),
+            max_rounds: default_max_rounds(),
             target_nodes: default_target_nodes(),
             tcp_timeout_ms: default_tcp_timeout_ms(),
             alive_timeout_ms: default_alive_timeout_ms(),
@@ -138,7 +143,7 @@ impl Default for CheckerConfig {
             enable_speed: true,
             alive_test_url: default_alive_url(),
             speed_test_url: default_speed_url(),
-            min_speed_mbps: 0.5,
+            min_speed_mbps: default_min_speed_mbps(),
             singbox_bin: default_singbox_bin(),
             geoip_db_path: None,
             asn_db_path: None,
@@ -147,7 +152,7 @@ impl Default for CheckerConfig {
 }
 
 fn default_channel_capacity() -> usize {
-    2048
+    4096
 }
 fn default_tcp_concurrency() -> usize {
     1000
@@ -162,25 +167,28 @@ fn default_speed_concurrency() -> usize {
     48
 }
 fn default_batch_size() -> usize {
-    500
+    400
 }
 fn default_batch_concurrency() -> usize {
     1
 }
 fn default_max_singbox_nodes() -> usize {
-    500
+    400
+}
+fn default_max_rounds() -> usize {
+    6
 }
 fn default_target_nodes() -> usize {
-    150
+    250
 }
 fn default_tcp_timeout_ms() -> u64 {
-    900
+    1200
 }
 fn default_alive_timeout_ms() -> u64 {
-    2000
+    4500
 }
 fn default_speed_timeout_ms() -> u64 {
-    2000
+    5000
 }
 fn default_speed_max_bytes() -> usize {
     2 * 1024 * 1024
@@ -190,6 +198,9 @@ fn default_alive_url() -> String {
 }
 fn default_speed_url() -> String {
     "https://speed.cloudflare.com/__down?bytes=2097152".to_string()
+}
+fn default_min_speed_mbps() -> f32 {
+    0.5
 }
 fn default_singbox_bin() -> String {
     "sing-box".to_string()

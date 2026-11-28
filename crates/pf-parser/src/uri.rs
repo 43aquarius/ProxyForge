@@ -19,17 +19,39 @@ pub fn decode_base64_flex(input: &str) -> Option<String> {
     None
 }
 
+fn pct_decode(s: &str) -> String {
+    percent_decode_str(s).decode_utf8_lossy().into_owned()
+}
+
 fn decode_fragment(url: &Url, fallback: &str) -> String {
     url.fragment()
-        .map(|f| percent_decode_str(f).decode_utf8_lossy().into_owned())
+        .map(pct_decode)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| fallback.to_string())
 }
 
 fn query_map(url: &Url) -> HashMap<String, String> {
     url.query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .map(|(k, v)| (k.into_owned(), pct_decode(&v)))
         .collect()
+}
+
+/// 校验 SS-2022 密码的 Base64 合法性与密钥字节长度（支持 `:` 分隔的多用户 PSK）
+pub fn is_valid_ss2022_password(method: &str, password: &str) -> bool {
+    let expected_len = match method {
+        "2022-blake3-aes-128-gcm" => 16,
+        "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305" => 32,
+        _ => return true, // 非 SS-2022 协议不做 Base64 密钥长度限制
+    };
+    if password.is_empty() {
+        return false;
+    }
+    password.split(':').all(|part| {
+        STANDARD
+            .decode(part.trim())
+            .map(|bytes| bytes.len() == expected_len)
+            .unwrap_or(false)
+    })
 }
 
 pub fn parse_uri(line: &str, source: &str) -> Option<NodeIR> {
@@ -149,7 +171,7 @@ fn parse_vless(line: &str, source: &str) -> Option<NodeIR> {
     let url = Url::parse(line).ok()?;
     let server = url.host_str()?.to_string();
     let port = url.port().unwrap_or(443);
-    let uuid = url.username().to_string();
+    let uuid = pct_decode(url.username());
     if uuid.is_empty() {
         return None;
     }
@@ -217,7 +239,7 @@ fn parse_trojan(line: &str, source: &str) -> Option<NodeIR> {
     let url = Url::parse(line).ok()?;
     let server = url.host_str()?.to_string();
     let port = url.port().unwrap_or(443);
-    let password = percent_decode_str(url.username()).decode_utf8_lossy().into_owned();
+    let password = pct_decode(url.username());
     let q = query_map(&url);
 
     let tls = Some(TlsConfig {
@@ -244,23 +266,44 @@ fn parse_trojan(line: &str, source: &str) -> Option<NodeIR> {
 fn parse_ss(line: &str, source: &str) -> Option<NodeIR> {
     let raw = line.strip_prefix("ss://")?;
     let (main_part, name) = match raw.split_once('#') {
-        Some((m, f)) => (m, percent_decode_str(f).decode_utf8_lossy().into_owned()),
+        Some((m, f)) => (m, pct_decode(f)),
         None => (raw, String::new()),
     };
 
     let (method, password, server, port) = if let Some((user_info, host_port)) = main_part.split_once('@') {
         let host_port = host_port.split('?').next().unwrap_or(host_port);
         let (host, port_str) = host_port.rsplit_once(':')?;
-        let decoded = decode_base64_flex(user_info).unwrap_or_else(|| user_info.to_string());
-        let (m, p) = decoded.split_once(':')?;
-        (m.to_string(), p.to_string(), host.trim_matches(&['[', ']'][..]).to_string(), port_str.parse().ok()?)
+        // 统一先 percent-decode（解决 SIP002 / SS-2022 密码中 %3D 未解码为 = 的问题）
+        let decoded_ui = pct_decode(user_info);
+        let creds = if decoded_ui.contains(':') {
+            decoded_ui
+        } else {
+            decode_base64_flex(&decoded_ui).unwrap_or(decoded_ui)
+        };
+        let (m, p) = creds.split_once(':')?;
+        (
+            pct_decode(m).trim().to_lowercase(),
+            pct_decode(p).trim().to_string(),
+            host.trim_matches(&['[', ']'][..]).to_string(),
+            port_str.parse().ok()?,
+        )
     } else {
-        let decoded = decode_base64_flex(main_part)?;
+        let decoded = decode_base64_flex(&pct_decode(main_part))?;
         let (creds, host_port) = decoded.rsplit_once('@')?;
         let (m, p) = creds.split_once(':')?;
         let (host, port_str) = host_port.rsplit_once(':')?;
-        (m.to_string(), p.to_string(), host.to_string(), port_str.parse().ok()?)
+        (
+            pct_decode(m).trim().to_lowercase(),
+            pct_decode(p).trim().to_string(),
+            host.trim_matches(&['[', ']'][..]).to_string(),
+            port_str.parse().ok()?,
+        )
     };
+
+    // P0-1: 入库前对 SS-2022 密码执行 Base64 合法性与字节长度预校验，杜绝毒节点进入下游
+    if !is_valid_ss2022_password(&method, &password) {
+        return None;
+    }
 
     Some(NodeIR {
         fingerprint: [0u8; 32],
@@ -288,7 +331,7 @@ fn parse_hy2(line: &str, source: &str) -> Option<NodeIR> {
     let url = Url::parse(&normalized).ok()?;
     let server = url.host_str()?.to_string();
     let port = url.port().unwrap_or(443);
-    let password = percent_decode_str(url.username()).decode_utf8_lossy().into_owned();
+    let password = pct_decode(url.username());
     let q = query_map(&url);
 
     Some(NodeIR {
@@ -320,8 +363,8 @@ fn parse_tuic(line: &str, source: &str) -> Option<NodeIR> {
     let url = Url::parse(line).ok()?;
     let server = url.host_str()?.to_string();
     let port = url.port().unwrap_or(443);
-    let uuid = url.username().to_string();
-    let password = url.password().unwrap_or_default().to_string();
+    let uuid = pct_decode(url.username());
+    let password = pct_decode(url.password().unwrap_or_default());
     let q = query_map(&url);
 
     Some(NodeIR {

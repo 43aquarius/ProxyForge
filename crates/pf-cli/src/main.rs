@@ -78,10 +78,17 @@ async fn main() -> Result<()> {
             info!(
                 raw = report.collected_raw_nodes,
                 unique = report.unique_nodes,
+                tcp = report.tcp_passed,
                 alive = report.alive_nodes,
+                speed = report.speed_passed,
+                elapsed_secs = report.elapsed_secs,
                 published = ?report.published_files,
                 "one-shot run finished"
             );
+            // P2-10: 输出单行机器可读 JSON 摘要，便于 CI 与监控脚本解析
+            if let Ok(summary_json) = serde_json::to_string(&report) {
+                println!("SUMMARY_JSON={summary_json}");
+            }
             Ok(())
         }
         Commands::Serve { run_on_start } => {

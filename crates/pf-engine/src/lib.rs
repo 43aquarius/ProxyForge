@@ -1,11 +1,12 @@
 use chrono::{DateTime, Utc};
 use cron::Schedule;
-use pf_checker::{CheckPipeline, PipelineProgress};
+use pf_checker::{CheckPipeline, PipelineProgress, SingBoxBatchEngine};
 use pf_collector::{
-    AutoPoolCollector, GithubSearchCollector, HttpSubCollector, TelegramCollector, WebFuzzCollector,
+    ensure_geoip_databases, AutoPoolCollector, GithubSearchCollector, HttpSubCollector,
+    TelegramCollector, WebFuzzCollector,
 };
 use pf_converter::{Base64Converter, ClashConverter, SingBoxConverter};
-use pf_core::config::CollectorConfig;
+use pf_core::config::{CollectorConfig, OutputProfile};
 use pf_core::{
     AppConfig, CheckedNode, Collector, Converter, CoreError, CoreResult, Parser, RawPayload,
 };
@@ -18,14 +19,17 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{error, info, warn};
 
-/// 单次全链路运行报告
+/// 单次全链路运行报告（含机器可读汇总字段）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunReport {
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
+    pub elapsed_secs: f64,
     pub collected_raw_nodes: usize,
     pub unique_nodes: usize,
+    pub tcp_passed: usize,
     pub alive_nodes: usize,
+    pub speed_passed: usize,
     pub published_files: Vec<String>,
 }
 
@@ -58,10 +62,18 @@ impl Engine {
         self.progress_tx.subscribe()
     }
 
-    /// 执行一次完整的“多源发现 → 解析去重 → 四级检测 → 持久化 → 转换 → 发布”闭环
+    /// 执行一次完整的“mmdb 自检 → 多源发现 → 解析去重 → 真实 L1-L4 检测 → 整配置校验 → 持久化 → 发布”闭环
     pub async fn run_once(&self) -> CoreResult<(RunReport, Vec<CheckedNode>)> {
         let started_at = Utc::now();
         info!("ProxyForge run started");
+
+        // P1-5: 启动检测 GeoLite2-Country.mmdb / GeoLite2-ASN.mmdb，缺失时通过竞速镜像自动下载
+        ensure_geoip_databases(
+            self.config.checker.geoip_db_path.as_deref(),
+            self.config.checker.asn_db_path.as_deref(),
+            self.config.proxy_url.as_deref(),
+        )
+        .await;
 
         // 1. 多源并发采集
         let collectors = build_collectors(
@@ -82,13 +94,13 @@ impl Engine {
         }
         drop(tx);
 
-        // 2. 流式解析（明文 URI / Clash YAML / Base64）与 blake3 指纹去重
+        // 2. 流式解析与 blake3 指纹去重
         let parser = UnifiedParser;
         let dedup = Deduplicator::new();
         let mut collected_raw_nodes = 0usize;
         let mut unique_nodes = Vec::new();
 
-        // 优先注入 SQLite 历史存活优质节点池（参考 subs-check-pro HistoryPool），让可用节点越积越多
+        // 优先注入 SQLite 历史存活优质节点池
         if let Some(store) = &self.store {
             if let Ok(prev_nodes) = store.load_top_nodes(500).await {
                 let mut reused = 0usize;
@@ -124,13 +136,19 @@ impl Engine {
             "collection and deduplication complete"
         );
 
-        // 3. 四级有界背压检测流水线
+        // 3. 严格真实口径的 L1–L4 检测流水线
         let pipeline = CheckPipeline::new(
             self.config.checker.clone(),
             Some(self.progress_tx.clone()),
         );
-        let checked_nodes = pipeline.run(unique_nodes).await?;
-        let alive_count = checked_nodes.len();
+        let (mut checked_nodes, stats) = pipeline.run_with_stats(unique_nodes).await?;
+
+        // P0-2: 发布前对最终节点集执行 `sing-box check` 整配置校验，如有毒节点精准剔除直至通过
+        if !checked_nodes.is_empty() {
+            checked_nodes = self.verify_and_clean_before_publish(checked_nodes).await;
+        }
+
+        let final_count = checked_nodes.len();
 
         // 4. SQLite 持久化与 EMA 历史评分更新
         if let Some(store) = &self.store {
@@ -175,21 +193,74 @@ impl Engine {
         }
 
         let finished_at = Utc::now();
+        let elapsed_secs = ((finished_at - started_at).num_milliseconds() as f64 / 1000.0 * 100.0)
+            .round()
+            / 100.0;
+
         if let Some(store) = &self.store {
             let _ = store
-                .record_run(started_at, finished_at, collected_raw_nodes, unique_count, alive_count)
+                .record_run(started_at, finished_at, collected_raw_nodes, unique_count, final_count)
                 .await;
         }
 
         let report = RunReport {
             started_at,
             finished_at,
+            elapsed_secs,
             collected_raw_nodes,
             unique_nodes: unique_count,
-            alive_nodes: alive_count,
+            tcp_passed: stats.tcp_passed,
+            alive_nodes: stats.alive_passed,
+            speed_passed: final_count,
             published_files,
         };
         Ok((report, checked_nodes))
+    }
+
+    /// P0-2: 用 sing-box check 校验最终导出配置；若发现某个节点非法，按索引剔除后重校验直至通过
+    async fn verify_and_clean_before_publish(&self, mut nodes: Vec<CheckedNode>) -> Vec<CheckedNode> {
+        let check_profile = OutputProfile {
+            name: "pre-publish-verify".into(),
+            format: "singbox".into(),
+            filename: "singbox.json".into(),
+            rename_template: None,
+            max_nodes: None,
+        };
+
+        for _ in 0..15 {
+            if nodes.is_empty() {
+                break;
+            }
+            let Ok(json_str) = SingBoxConverter.convert(&nodes, &check_profile) else {
+                break;
+            };
+            match SingBoxBatchEngine::verify_config_json(&self.config.checker.singbox_bin, &json_str).await {
+                Ok(()) => {
+                    info!(verified_nodes = nodes.len(), "pre-publish sing-box check passed");
+                    return nodes;
+                }
+                Err((Some(out_idx), msg)) => {
+                    // SingBoxConverter 在 outbounds 头部放了 2 个内置出站（ProxyForge-Auto + direct）
+                    if out_idx >= 2 && (out_idx - 2) < nodes.len() {
+                        let bad = nodes.remove(out_idx - 2);
+                        warn!(
+                            server = %bad.node.server,
+                            port = bad.node.port,
+                            reason = %msg,
+                            "removed invalid node caught by pre-publish sing-box check"
+                        );
+                        continue;
+                    }
+                    warn!(reason = %msg, "pre-publish sing-box check reported non-node error");
+                    break;
+                }
+                Err((None, msg)) => {
+                    warn!(reason = %msg, "pre-publish sing-box check skipped/failed");
+                    break;
+                }
+            }
+        }
+        nodes
     }
 
     pub fn spawn_cron_scheduler(self: Arc<Self>) -> CoreResult<Option<tokio::task::JoinHandle<()>>> {

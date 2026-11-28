@@ -282,4 +282,32 @@ proxies:
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].name, "HK-01");
     }
+
+    #[test]
+    fn test_ss2022_percent_decode_and_validation() {
+        // 32-byte key base64 ends with '=' which is often percent-encoded as '%3D'
+        let valid_uri = "ss://2022-blake3-chacha20-poly1305:8yO3vN4qR7tU9wX2yZ5aB8cD1eF4gH7jK0lM3BaZo5Y%3D@47.254.167.157:443#SS2022_OK";
+        let p1 = RawPayload {
+            source_name: "test".into(),
+            content: valid_uri.into(),
+            fetched_at: Utc::now(),
+        };
+        let nodes = UnifiedParser.parse(&p1);
+        assert_eq!(nodes.len(), 1);
+        if let Protocol::Shadowsocks { password, .. } = &nodes[0].protocol {
+            assert!(password.ends_with('='));
+            assert!(!password.contains("%3D"));
+        } else {
+            panic!("expected Shadowsocks");
+        }
+
+        // Invalid SS2022 key (not valid 32-byte base64) must be rejected at parse time
+        let bad_uri = "ss://2022-blake3-chacha20-poly1305:not_valid_base64!!!@47.254.167.157:443#SS2022_BAD";
+        let p2 = RawPayload {
+            source_name: "test".into(),
+            content: bad_uri.into(),
+            fetched_at: Utc::now(),
+        };
+        assert_eq!(UnifiedParser.parse(&p2).len(), 0);
+    }
 }

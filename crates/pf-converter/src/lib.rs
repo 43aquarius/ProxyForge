@@ -230,28 +230,82 @@ impl Converter for ClashConverter {
             proxies.push(Value::Object(map));
         }
 
-        let group_proxies = if proxy_names.is_empty() {
+        // P2-11: 按国家/地区自动构建 Clash 分组 + 节点选择 + 自动选择 + 故障转移
+        let mut by_country: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (item, pname) in nodes.iter().take(limit).zip(proxy_names.iter()) {
+            let cc = item
+                .result
+                .country_code
+                .as_deref()
+                .unwrap_or("UN")
+                .to_uppercase();
+            by_country.entry(cc).or_default().push(pname.clone());
+        }
+
+        let all_proxies = if proxy_names.is_empty() {
             vec!["DIRECT".to_string()]
         } else {
             proxy_names
         };
+
+        let mut country_group_names = Vec::new();
+        let mut country_groups = Vec::new();
+        for (cc, list) in by_country {
+            if cc == "UN" || list.is_empty() {
+                continue;
+            }
+            let gname = format!("{} {} 节点", country_code_to_flag(&cc), cc);
+            country_group_names.push(gname.clone());
+            country_groups.push(json!({
+                "name": gname,
+                "type": "url-test",
+                "proxies": list,
+                "url": "http://www.gstatic.com/generate_204",
+                "interval": 300,
+                "tolerance": 50
+            }));
+        }
+
+        let mut selector_items = vec![
+            "♻️ 自动选择".to_string(),
+            "🔯 故障转移".to_string(),
+        ];
+        selector_items.extend(country_group_names);
+        selector_items.push("DIRECT".to_string());
+
+        let mut proxy_groups = vec![
+            json!({
+                "name": "🚀 节点选择",
+                "type": "select",
+                "proxies": selector_items
+            }),
+            json!({
+                "name": "♻️ 自动选择",
+                "type": "url-test",
+                "proxies": all_proxies,
+                "url": "http://www.gstatic.com/generate_204",
+                "interval": 300,
+                "tolerance": 50
+            }),
+            json!({
+                "name": "🔯 故障转移",
+                "type": "fallback",
+                "proxies": all_proxies,
+                "url": "http://www.gstatic.com/generate_204",
+                "interval": 300
+            }),
+        ];
+        proxy_groups.extend(country_groups);
 
         let doc = json!({
             "mixed-port": 7890,
             "allow-lan": false,
             "mode": "rule",
             "proxies": proxies,
-            "proxy-groups": [
-                {
-                    "name": "ProxyForge-Auto",
-                    "type": "url-test",
-                    "proxies": group_proxies,
-                    "url": "http://www.gstatic.com/generate_204",
-                    "interval": 300
-                }
-            ],
+            "proxy-groups": proxy_groups,
             "rules": [
-                "MATCH,ProxyForge-Auto"
+                "MATCH,🚀 节点选择"
             ]
         });
 
