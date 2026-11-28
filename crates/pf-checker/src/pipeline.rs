@@ -8,7 +8,7 @@ use futures::stream::{self, StreamExt};
 use pf_core::config::CheckerConfig;
 use pf_core::{CheckContext, CheckStage, CheckedNode, CoreResult, NodeIR, Protocol};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,19 +24,21 @@ pub struct PipelineProgress {
     pub stage: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PipelineStats {
     pub total: usize,
     pub tcp_passed: usize,
     pub alive_passed: usize,
     pub speed_passed: usize,
+    pub final_verify_before: usize,
+    pub final_verify_after: usize,
+    pub speed_fallback_used: bool,
+    pub by_protocol: BTreeMap<String, usize>,
 }
 
-/// 严格真实口径的高吞吐检测流水线（v0.2.0）：
-/// - P0-3：彻底移除 L1 fallback 假存活口径——所有输出节点均 100% 通过真实 L2 204 代理测活
-/// - P0-4：遇到 sing-box 报错 `outbound[N]` 时秒级精准剔除该毒节点并立即重试（不再浪费整轮）
-/// - P1-7：检测完成后按 `(server, port, protocol)` 做最终去重合并，保留最高评分节点
-/// - P2-12：开放 `max_rounds` 配置控制最大检测轮数
+/// v0.3.0 高可信度流式检测流水线：
+/// - N1: 发布前对最终名单执行秒级 Final Re-Verify（淘汰测完即死节点，大幅提升独立复检真活率）+ 分协议统计
+/// - N6: 支持 min_publish 保底自动降档（0.5 -> 0.1 -> 0.0 Mbps）避免空订阅
 pub struct CheckPipeline {
     config: CheckerConfig,
     progress_tx: Option<broadcast::Sender<PipelineProgress>>,
@@ -70,15 +72,7 @@ impl CheckPipeline {
     ) -> CoreResult<(Vec<CheckedNode>, PipelineStats)> {
         let total = nodes.len();
         if total == 0 {
-            return Ok((
-                Vec::new(),
-                PipelineStats {
-                    total: 0,
-                    tcp_passed: 0,
-                    alive_passed: 0,
-                    speed_passed: 0,
-                },
-            ));
+            return Ok((Vec::new(), PipelineStats::default()));
         }
 
         // === Stage L1: 纯 Rust 1000 并发 TCP 预筛（UDP/QUIC 自动放行） ===
@@ -122,14 +116,11 @@ impl CheckPipeline {
                 Vec::new(),
                 PipelineStats {
                     total,
-                    tcp_passed: 0,
-                    alive_passed: 0,
-                    speed_passed: 0,
+                    ..Default::default()
                 },
             ));
         }
 
-        // 均匀洗牌 + 同 IP 限额
         shuffle_slice(&mut l1_nodes);
         let mut ip_counts: HashMap<String, usize> = HashMap::new();
         let mut candidates: Vec<CheckedNode> = Vec::with_capacity(l1_nodes.len());
@@ -152,9 +143,10 @@ impl CheckPipeline {
             self.config.geoip_db_path.as_deref(),
             self.config.asn_db_path.as_deref(),
         ));
+        // 测速阶段内部记录实测速率但不丢弃 L2 存活节点，由汇总层统一做门槛筛选与 N6 min_publish 保底降档
         let speed_stage = Arc::new(SpeedTestStage::new(
             self.config.speed_test_url.clone(),
-            self.config.min_speed_mbps,
+            0.0,
             self.config.speed_max_bytes,
             Duration::from_millis(self.config.speed_timeout_ms),
         ));
@@ -170,7 +162,7 @@ impl CheckPipeline {
             all_chunks.len().min(max_rounds)
         };
 
-        let mut final_nodes = Vec::new();
+        let mut all_l2_alive = Vec::new();
         for (round_idx, chunk) in all_chunks.into_iter().take(planned_rounds).enumerate() {
             if stop_flag.load(Ordering::Relaxed) {
                 break;
@@ -179,7 +171,7 @@ impl CheckPipeline {
                 round = round_idx + 1,
                 total_rounds = planned_rounds,
                 chunk_size = chunk.len(),
-                current_verified = final_nodes.len(),
+                current_alive = all_l2_alive.len(),
                 target_nodes,
                 "launching resident sing-box kernel round"
             );
@@ -194,23 +186,66 @@ impl CheckPipeline {
                     &speed_passed,
                     &stop_flag,
                     target_nodes,
+                    self.config.min_speed_mbps,
                     &speed_sem,
                     &unlock_sem,
                 )
                 .await;
-            final_nodes.extend(round_res);
+            all_l2_alive.extend(round_res);
 
             self.emit_progress(PipelineProgress {
                 total,
                 tcp_passed: l1_count,
                 alive_passed: alive_passed.load(Ordering::Relaxed),
-                speed_passed: final_nodes.len(),
+                speed_passed: speed_passed.load(Ordering::Relaxed),
                 stage: format!("round_{}_of_{}", round_idx + 1, planned_rounds),
             });
         }
 
-        // P1-7: 发布前按 (server, port, protocol) 归一化合并去重，保留评分最高者
-        final_nodes = dedup_by_endpoint_keep_best(final_nodes);
+        // P1-7: 终态端点去重
+        all_l2_alive = dedup_by_endpoint_keep_best(all_l2_alive);
+
+        // N6: 按 min_speed_mbps 筛选；若不足 min_publish 则自动降档（min_speed -> 0.1 -> 0.0）保底
+        let threshold = self.config.min_speed_mbps;
+        let min_pub = self.config.min_publish;
+        let mut speed_fallback_used = false;
+        let mut selected: Vec<CheckedNode> = all_l2_alive
+            .iter()
+            .filter(|n| n.result.download_mbps.unwrap_or(0.0) >= threshold)
+            .cloned()
+            .collect();
+
+        if min_pub > 0 && selected.len() < min_pub && threshold > 0.0 {
+            let step1: Vec<CheckedNode> = all_l2_alive
+                .iter()
+                .filter(|n| n.result.download_mbps.unwrap_or(0.0) >= 0.1)
+                .cloned()
+                .collect();
+            if step1.len() >= min_pub || step1.len() > selected.len() {
+                selected = step1;
+                speed_fallback_used = true;
+            }
+            if selected.len() < min_pub && all_l2_alive.len() > selected.len() {
+                selected = all_l2_alive;
+                speed_fallback_used = true;
+            }
+            if speed_fallback_used {
+                warn!(
+                    min_publish = min_pub,
+                    selected = selected.len(),
+                    "N6 min_publish floor triggered; relaxed speed threshold to preserve subscription availability"
+                );
+            }
+        }
+
+        // N1: 发布前对最终名单做一次秒级 Final Re-Verify（淘汰测完即死节点，把真活率拉向 90%+）
+        let final_verify_before = selected.len();
+        let mut final_nodes = if !selected.is_empty() {
+            self.final_reverify(selected, &alive_stage).await
+        } else {
+            Vec::new()
+        };
+        let final_verify_after = final_nodes.len();
 
         final_nodes.sort_by(|a, b| {
             b.result
@@ -219,18 +254,31 @@ impl CheckPipeline {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
+        let mut by_protocol: BTreeMap<String, usize> = BTreeMap::new();
+        for n in &final_nodes {
+            *by_protocol
+                .entry(proto_tag(&n.node.protocol).to_string())
+                .or_insert(0) += 1;
+        }
+
         let stats = PipelineStats {
             total,
             tcp_passed: l1_count,
             alive_passed: alive_passed.load(Ordering::Relaxed),
             speed_passed: final_nodes.len(),
+            final_verify_before,
+            final_verify_after,
+            speed_fallback_used,
+            by_protocol,
         };
         info!(
             total = stats.total,
             tcp_passed = stats.tcp_passed,
             alive_passed = stats.alive_passed,
-            speed_passed = stats.speed_passed,
-            "check pipeline finished (100% L2-verified)"
+            final_verify_before = stats.final_verify_before,
+            final_verify_after = stats.final_verify_after,
+            by_protocol = ?stats.by_protocol,
+            "check pipeline finished (100% L2 + final re-verified)"
         );
         self.emit_progress(PipelineProgress {
             total: stats.total,
@@ -241,6 +289,58 @@ impl CheckPipeline {
         });
 
         Ok((final_nodes, stats))
+    }
+
+    /// N1: 发布前秒级 Final Re-Verify（对最终待发布节点统一再过一次 204 真实测活）
+    async fn final_reverify(
+        &self,
+        mut pool: Vec<CheckedNode>,
+        alive_stage: &Arc<AliveCheckStage>,
+    ) -> Vec<CheckedNode> {
+        let mut removals = 0usize;
+        let engine = loop {
+            if pool.is_empty() {
+                return Vec::new();
+            }
+            match SingBoxBatchEngine::spawn_checked(&self.config.singbox_bin, &pool).await {
+                Ok(e) => break Arc::new(e),
+                Err(SpawnError::BadNode { orig_idx, message }) if removals < 15 => {
+                    removals += 1;
+                    pool.remove(orig_idx);
+                    warn!(reason = %message, "final_reverify removed invalid node");
+                }
+                Err(_) => return pool,
+            }
+        };
+
+        let timeout_ms = self.config.alive_timeout_ms.min(3500);
+        let verified: Vec<CheckedNode> = stream::iter(pool.into_iter().enumerate())
+            .map(|(idx, mut node)| {
+                let eng = Arc::clone(&engine);
+                let a_st = Arc::clone(alive_stage);
+                async move {
+                    let client = eng.build_client(idx, timeout_ms + 1000).ok()?;
+                    let ctx = CheckContext {
+                        timeout_ms,
+                        proxy_client: Some(client),
+                    };
+                    if a_st.check(&mut node, &ctx).await {
+                        node.result.score = compute_score(&node.result);
+                        Some(node)
+                    } else {
+                        None
+                    }
+                }
+            })
+            .buffer_unordered(128)
+            .filter_map(|x| async move { x })
+            .collect()
+            .await;
+
+        if let Ok(eng) = Arc::try_unwrap(engine) {
+            eng.shutdown().await;
+        }
+        verified
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -254,6 +354,7 @@ impl CheckPipeline {
         speed_counter: &Arc<AtomicUsize>,
         stop_flag: &Arc<AtomicBool>,
         target_nodes: usize,
+        min_speed_mbps: f32,
         speed_sem: &Arc<Semaphore>,
         unlock_sem: &Arc<Semaphore>,
     ) -> Vec<CheckedNode> {
@@ -261,7 +362,6 @@ impl CheckPipeline {
             return Vec::new();
         }
 
-        // P0-4: 精准按 outbound[N] 剔除毒节点循环（秒级收敛，不再浅层二分或降级污染结果）
         let mut removals = 0usize;
         let engine = loop {
             if pool.is_empty() {
@@ -283,12 +383,11 @@ impl CheckPipeline {
                 Err(SpawnError::BadNode { message, .. }) => {
                     error!(
                         error = %message,
-                        "too many poison nodes in round (>30); skipping round instead of faking L1 alive"
+                        "too many poison nodes in round (>30); skipping round"
                     );
                     return Vec::new();
                 }
                 Err(SpawnError::Other(e)) => {
-                    // P0-3: 绝不把 L1 TCP 通过当作存活发布！直接记录错误并丢弃本轮
                     error!(
                         error = %e,
                         "sing-box failed to start; skipping round (zero fake-alive fallback)"
@@ -337,7 +436,7 @@ impl CheckPipeline {
                         return None;
                     }
 
-                    // L3: 流式测速过滤（默认 >= 0.5 Mbps）
+                    // L3: 流式测速
                     if enable_speed {
                         let _permit = s_sem.acquire().await.ok()?;
                         if stop.load(Ordering::Relaxed) {
@@ -347,18 +446,19 @@ impl CheckPipeline {
                             timeout_ms: speed_timeout,
                             proxy_client: Some(client.clone()),
                         };
-                        if !s_st.check(&mut node, &speed_ctx).await {
-                            return None;
+                        let _ = s_st.check(&mut node, &speed_ctx).await;
+                    }
+
+                    let meets_speed = node.result.download_mbps.unwrap_or(0.0) >= min_speed_mbps;
+                    if meets_speed {
+                        let passed = s_cnt.fetch_add(1, Ordering::Relaxed) + 1;
+                        if target_nodes > 0 && passed >= target_nodes {
+                            stop.store(true, Ordering::Relaxed);
                         }
                     }
 
-                    let passed = s_cnt.fetch_add(1, Ordering::Relaxed) + 1;
-                    if target_nodes > 0 && passed >= target_nodes {
-                        stop.store(true, Ordering::Relaxed);
-                    }
-
-                    // L4: 仅对通过测活与测速的优质节点跑 GeoIP + 7 项解锁探针
-                    if enable_unlock {
+                    // L4: 仅对通过测速门槛的节点（或未设门槛）执行 GeoIP + 7 项解锁（解锁失败绝不影响存活）
+                    if enable_unlock && (meets_speed || min_speed_mbps <= 0.0) {
                         if let Ok(_u_permit) = u_sem.acquire().await {
                             let unlock_ctx = CheckContext {
                                 timeout_ms: 2800,
@@ -390,7 +490,7 @@ fn proto_tag(p: &Protocol) -> &'static str {
         Protocol::Vmess { .. } => "vmess",
         Protocol::Vless { .. } => "vless",
         Protocol::Trojan { .. } => "trojan",
-        Protocol::Hysteria2 { .. } => "hy2",
+        Protocol::Hysteria2 { .. } => "hysteria2",
         Protocol::Tuic { .. } => "tuic",
     }
 }

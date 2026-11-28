@@ -3,6 +3,7 @@ use pf_core::{CheckResult, CheckedNode, CoreError, CoreResult, IpType, NodeIR, U
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
+use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::Arc;
 use tracing::info;
@@ -17,7 +18,7 @@ pub struct RunHistoryRecord {
     pub alive_count: i64,
 }
 
-/// SQLite 持久化存储：记录节点检测结果与指数滑动平均（EMA）历史健康评分
+/// SQLite 持久化存储：记录节点检测结果、EMA 历史评分与 N7 生命周期 strike 账本
 #[derive(Clone)]
 pub struct NodeStore {
     pool: SqlitePool,
@@ -25,7 +26,6 @@ pub struct NodeStore {
 
 impl NodeStore {
     pub async fn connect(db_url: &str) -> CoreResult<Self> {
-        // 若为本地文件路径，提前创建父目录
         if let Some(raw_path) = db_url.strip_prefix("sqlite://") {
             let path_part = raw_path.split('?').next().unwrap_or(raw_path);
             if let Some(parent) = std::path::Path::new(path_part).parent() {
@@ -54,7 +54,8 @@ impl NodeStore {
         Ok(Self { pool })
     }
 
-    /// 批量写入节点检测结果，并按 EMA（0.7 * 本次分 + 0.3 * 历史分）平滑更新历史健康度
+    /// 批量写入本轮验证通过的节点（重置 fail_count = 0，EMA 平滑更新历史评分）
+    /// 同时将本轮未通过验证的旧节点 fail_count + 1（N7 strike 账本，连续失败 >=3 自动冷宫）
     pub async fn upsert_checked_nodes(&self, nodes: &[CheckedNode]) -> CoreResult<usize> {
         let mut tx = self
             .pool
@@ -63,8 +64,17 @@ impl NodeStore {
             .map_err(|e| CoreError::Storage(e.to_string()))?;
 
         let now = Utc::now().to_rfc3339();
+        let mut alive_fps = HashSet::with_capacity(nodes.len());
+
+        // 先对所有活跃库内节点 fail_count + 1，下面对本轮存活节点清零
+        sqlx::query("UPDATE nodes SET fail_count = fail_count + 1 WHERE fail_count < 10")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+
         for item in nodes {
             let fp_hex = hex::encode(item.node.fingerprint);
+            alive_fps.insert(fp_hex.clone());
             let proto_json = serde_json::to_string(&item.node.protocol)
                 .map_err(|e| CoreError::Storage(e.to_string()))?;
             let node_json = serde_json::to_string(&*item.node)
@@ -78,8 +88,8 @@ impl NodeStore {
                     protocol_json, node_json,
                     tcp_latency_ms, http_latency_ms, download_mbps,
                     exit_ip, country_code, asn, ip_type, unlock_bits,
-                    score, ema_score, success_runs, last_checked_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, 1, ?17)
+                    score, ema_score, success_runs, fail_count, first_seen_at, last_checked_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, 1, 0, ?17, ?17)
                 ON CONFLICT(fingerprint) DO UPDATE SET
                     name = excluded.name,
                     tcp_latency_ms = excluded.tcp_latency_ms,
@@ -93,6 +103,8 @@ impl NodeStore {
                     score = excluded.score,
                     ema_score = ROUND(0.7 * excluded.score + 0.3 * nodes.ema_score, 2),
                     success_runs = nodes.success_runs + 1,
+                    fail_count = 0,
+                    first_seen_at = COALESCE(nodes.first_seen_at, excluded.first_seen_at),
                     last_checked_at = excluded.last_checked_at
                 "#,
             )
@@ -121,17 +133,18 @@ impl NodeStore {
         tx.commit()
             .await
             .map_err(|e| CoreError::Storage(e.to_string()))?;
-        Ok(nodes.len())
+        Ok(alive_fps.len())
     }
 
-    /// 按 EMA 综合健康分降序读取最近活跃的高质量节点
+    /// N7: 仅加载未入冷宫（fail_count < 3）且历史表现稳定的节点，优先稳定老节点
     pub async fn load_top_nodes(&self, limit: usize) -> CoreResult<Vec<CheckedNode>> {
         let rows = sqlx::query(
             r#"
             SELECT node_json, tcp_latency_ms, http_latency_ms, download_mbps,
                    exit_ip, country_code, asn, ip_type, unlock_bits, ema_score, last_checked_at
             FROM nodes
-            ORDER BY ema_score DESC, http_latency_ms ASC
+            WHERE fail_count < 3
+            ORDER BY success_runs DESC, ema_score DESC, http_latency_ms ASC
             LIMIT ?1
             "#,
         )

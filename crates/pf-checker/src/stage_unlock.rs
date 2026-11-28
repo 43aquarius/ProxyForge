@@ -24,7 +24,6 @@ impl UnlockProbe for NetflixProbe {
     fn flag(&self) -> UnlockFlags {
         UnlockFlags::NETFLIX
     }
-
     async fn probe(&self, client: &reqwest::Client) -> bool {
         match client
             .get("https://www.netflix.com/title/70143836")
@@ -44,7 +43,6 @@ impl UnlockProbe for DisneyPlusProbe {
     fn flag(&self) -> UnlockFlags {
         UnlockFlags::DISNEY_PLUS
     }
-
     async fn probe(&self, client: &reqwest::Client) -> bool {
         match client
             .get("https://www.disneyplus.com/")
@@ -64,7 +62,6 @@ impl UnlockProbe for OpenAiProbe {
     fn flag(&self) -> UnlockFlags {
         UnlockFlags::OPENAI
     }
-
     async fn probe(&self, client: &reqwest::Client) -> bool {
         match client
             .get("https://chatgpt.com/cdn-cgi/trace")
@@ -94,7 +91,6 @@ impl UnlockProbe for ClaudeProbe {
     fn flag(&self) -> UnlockFlags {
         UnlockFlags::CLAUDE
     }
-
     async fn probe(&self, client: &reqwest::Client) -> bool {
         match client
             .get("https://claude.ai/cdn-cgi/trace")
@@ -124,7 +120,6 @@ impl UnlockProbe for GeminiProbe {
     fn flag(&self) -> UnlockFlags {
         UnlockFlags::GEMINI
     }
-
     async fn probe(&self, client: &reqwest::Client) -> bool {
         match client
             .get("https://gemini.google.com/")
@@ -150,7 +145,6 @@ impl UnlockProbe for YouTubePremProbe {
     fn flag(&self) -> UnlockFlags {
         UnlockFlags::YOUTUBE_PREM
     }
-
     async fn probe(&self, client: &reqwest::Client) -> bool {
         match client
             .get("https://www.youtube.com/premium")
@@ -176,7 +170,6 @@ impl UnlockProbe for TikTokProbe {
     fn flag(&self) -> UnlockFlags {
         UnlockFlags::TIKTOK
     }
-
     async fn probe(&self, client: &reqwest::Client) -> bool {
         match client
             .get("https://www.tiktok.com/")
@@ -205,7 +198,7 @@ struct IdentMeResp {
     aso: Option<String>,
 }
 
-/// L3 阶段：极速并行解锁探针（2.8s 超时）+ 无频控在线/离线双模 GeoIP & 住宅/机房 IP 识别
+/// L4 阶段：极速并行解锁探针 + 三路出口 IP 回显（ident.me / cf trace / ipify）+ 本地 mmdb 兜底定国别与住宅/机房画像
 pub struct UnlockAndGeoStage {
     probes: Vec<Arc<dyn UnlockProbe>>,
     country_reader: Option<Arc<maxminddb::Reader<Vec<u8>>>>,
@@ -217,7 +210,7 @@ impl UnlockAndGeoStage {
         let country_reader = geoip_db_path.and_then(|p| maxminddb::Reader::open_readfile(p).ok().map(Arc::new));
         let asn_reader = asn_db_path.and_then(|p| maxminddb::Reader::open_readfile(p).ok().map(Arc::new));
         if country_reader.is_none() {
-            debug!("GeoIP mmdb not present; using ident.me + cf trace fast online GeoIP");
+            debug!("GeoIP mmdb not loaded; relying on online exit-IP GeoIP APIs");
         }
 
         Self {
@@ -235,59 +228,88 @@ impl UnlockAndGeoStage {
         }
     }
 
-    async fn enrich_online_geo(&self, node: &mut CheckedNode, client: &reqwest::Client, timeout_ms: u64) {
-        let dur = Duration::from_millis(timeout_ms.min(2500));
+    async fn enrich_exit_ip_geo(&self, node: &mut CheckedNode, client: &reqwest::Client, timeout_ms: u64) {
+        let dur = Duration::from_millis(timeout_ms.min(2800));
 
-        // 优先 1：ident.me/json（无 45/min 严格频控，单次返回 IP + 国家码 + ASN + 组织名）
+        // 1. 优先 ident.me/json（出口 IP + 国家 + ASN + 组织）
         if let Ok(resp) = client.get("https://ident.me/json").timeout(dur).send().await {
             if let Ok(info) = resp.json::<IdentMeResp>().await {
-                node.result.exit_ip = info.ip;
-                node.result.country_code = info.cc;
-                node.result.asn = info.asn;
+                if let Some(ip) = info.ip {
+                    node.result.exit_ip = Some(ip);
+                }
+                if let Some(cc) = info.cc.filter(|s| s.len() == 2) {
+                    node.result.country_code = Some(cc);
+                }
+                if let Some(asn) = info.asn {
+                    node.result.asn = Some(asn);
+                }
                 if let Some(aso) = info.aso {
                     node.result.ip_type = classify_ip_type(&aso);
                 }
-                if node.result.country_code.is_some() {
-                    return;
+            }
+        }
+
+        // 2. 若未拿到出口 IP 或国家码，走 Cloudflare trace（极快、全球 Anycast）
+        if node.result.exit_ip.is_none() || node.result.country_code.is_none() {
+            if let Ok(resp) = client
+                .get("https://cloudflare.com/cdn-cgi/trace")
+                .timeout(dur)
+                .send()
+                .await
+            {
+                if let Ok(body) = resp.text().await {
+                    if node.result.exit_ip.is_none() {
+                        node.result.exit_ip = parse_cf_trace_field(&body, "ip");
+                    }
+                    if node.result.country_code.is_none() {
+                        node.result.country_code = parse_cf_trace_field(&body, "loc");
+                    }
                 }
             }
         }
 
-        // 兜底 2：Cloudflare trace + 可选本地 mmdb
-        if let Ok(resp) = client
-            .get("https://cloudflare.com/cdn-cgi/trace")
-            .timeout(dur)
-            .send()
-            .await
-        {
-            if let Ok(body) = resp.text().await {
-                if let Some(ip) = parse_cf_trace_field(&body, "ip") {
-                    let loc = parse_cf_trace_field(&body, "loc");
-                    self.enrich_offline_mmdb(node, &ip, loc);
+        // 3. 第三路兜底：api.ipify.org 纯文本取出口 IP
+        if node.result.exit_ip.is_none() {
+            if let Ok(resp) = client.get("https://api.ipify.org").timeout(dur).send().await {
+                if let Ok(ip_txt) = resp.text().await {
+                    let ip_clean = ip_txt.trim().to_string();
+                    if ip_clean.parse::<IpAddr>().is_ok() {
+                        node.result.exit_ip = Some(ip_clean);
+                    }
                 }
             }
+        }
+
+        // 4. N4: 只要拿到了出口 IP，始终用本地 GeoLite2-Country/ASN mmdb 补全国家码、ASN 与 IP 类型
+        if let Some(ip_str) = node.result.exit_ip.clone() {
+            self.fill_from_local_mmdb(node, &ip_str);
         }
     }
 
-    fn enrich_offline_mmdb(&self, node: &mut CheckedNode, ip_str: &str, cf_loc: Option<String>) {
-        node.result.exit_ip = Some(ip_str.to_string());
-        let parsed_ip: Option<IpAddr> = ip_str.parse().ok();
-
-        if let (Some(reader), Some(ip)) = (&self.country_reader, parsed_ip) {
-            if let Ok(country) = reader.lookup::<geoip2::Country>(ip) {
-                if let Some(code) = country.country.and_then(|c| c.iso_code) {
-                    node.result.country_code = Some(code.to_string());
+    fn fill_from_local_mmdb(&self, node: &mut CheckedNode, ip_str: &str) {
+        let Ok(ip) = ip_str.parse::<IpAddr>() else {
+            return;
+        };
+        if node.result.country_code.is_none() {
+            if let Some(reader) = &self.country_reader {
+                if let Ok(country) = reader.lookup::<geoip2::Country>(ip) {
+                    if let Some(code) = country.country.and_then(|c| c.iso_code) {
+                        node.result.country_code = Some(code.to_string());
+                    }
                 }
             }
         }
-        if node.result.country_code.is_none() {
-            node.result.country_code = cf_loc;
-        }
-        if let (Some(reader), Some(ip)) = (&self.asn_reader, parsed_ip) {
-            if let Ok(asn_rec) = reader.lookup::<geoip2::Asn>(ip) {
-                node.result.asn = asn_rec.autonomous_system_number;
-                if let Some(org) = asn_rec.autonomous_system_organization {
-                    node.result.ip_type = classify_ip_type(org);
+        if node.result.asn.is_none() || node.result.ip_type == IpType::Unknown {
+            if let Some(reader) = &self.asn_reader {
+                if let Ok(asn_rec) = reader.lookup::<geoip2::Asn>(ip) {
+                    if node.result.asn.is_none() {
+                        node.result.asn = asn_rec.autonomous_system_number;
+                    }
+                    if node.result.ip_type == IpType::Unknown {
+                        if let Some(org) = asn_rec.autonomous_system_organization {
+                            node.result.ip_type = classify_ip_type(org);
+                        }
+                    }
                 }
             }
         }
@@ -297,7 +319,7 @@ impl UnlockAndGeoStage {
 #[async_trait]
 impl CheckStage for UnlockAndGeoStage {
     fn stage_name(&self) -> &'static str {
-        "L3:unlock-geo"
+        "L4:unlock-geo"
     }
 
     async fn check(&self, node: &mut CheckedNode, ctx: &CheckContext) -> bool {
@@ -305,9 +327,8 @@ impl CheckStage for UnlockAndGeoStage {
             return true;
         };
 
-        // GeoIP 与 7 项解锁探针全并行执行（不再串行等待 GeoIP 完成才跑解锁）
         let mut geo_node = node.clone();
-        let geo_fut = self.enrich_online_geo(&mut geo_node, client, ctx.timeout_ms);
+        let geo_fut = self.enrich_exit_ip_geo(&mut geo_node, client, ctx.timeout_ms);
         let probes_fut = join_all(self.probes.iter().map(|p| {
             let p = Arc::clone(p);
             async move { (p.flag(), p.probe(client).await) }
@@ -350,12 +371,10 @@ fn classify_ip_type(org: &str) -> IpType {
     if dc_keywords.iter().any(|kw| lower.contains(kw)) {
         return IpType::Datacenter;
     }
-
     let mobile_keywords = ["mobile", "wireless", "cellular", "t-mobile", "vodafone", "docomo"];
     if mobile_keywords.iter().any(|kw| lower.contains(kw)) {
         return IpType::Mobile;
     }
-
     let res_keywords = [
         "telecom", "broadband", "comcast", "verizon", "at&t", "charter", "spectrum",
         "ntt", "kddi", "softbank", "chunghwa", "hkt", "singtel", "starhub", "cable",
@@ -364,7 +383,6 @@ fn classify_ip_type(org: &str) -> IpType {
     if res_keywords.iter().any(|kw| lower.contains(kw)) {
         return IpType::Residential;
     }
-
     if lower.trim().is_empty() {
         IpType::Unknown
     } else {

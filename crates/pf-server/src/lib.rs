@@ -86,6 +86,20 @@ pub async fn serve(engine: Arc<Engine>, run_on_start: bool) -> CoreResult<()> {
         .parse()
         .map_err(|e| CoreError::Config(format!("invalid server bind '{bind}': {e}")))?;
 
+    // N5: 绑定非环回地址（如 0.0.0.0）时强制要求配置 auth_token，避免公网裸奔
+    let has_token = engine
+        .config()
+        .server
+        .auth_token
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty());
+    if !addr.ip().is_loopback() && !has_token {
+        return Err(CoreError::Config(format!(
+            "refusing to bind non-loopback address '{}' without server.auth_token; set auth_token in config.toml or bind 127.0.0.1:8080",
+            addr
+        )));
+    }
+
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!(address = %addr, "ProxyForge HTTP server listening");
 

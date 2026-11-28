@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use pf_core::config::PublisherConfig;
 use pf_core::AppConfig;
 use pf_engine::Engine;
 use pf_storage::NodeStore;
@@ -29,11 +30,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// 一次性执行全链路（适配 GitHub Actions / Cron）
+    /// 一次性执行全链路（适配 GitHub Actions / Cron / 下游 CI 管线）
     Run {
-        /// 禁用 SQLite 持久化（适合无状态 CI 环境）
+        /// 禁用 SQLite 持久化（适合无状态 CI 环境，依然完整输出 SUMMARY_JSON）
         #[arg(long)]
         no_db: bool,
+        /// N8: 命令行覆盖本地发布目录（覆盖 publishers[kind=local].dir）
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
     },
     /// 启动常驻服务（HTTP 订阅分发 + Web 控制台 + Cron 定时检测）
     Serve {
@@ -53,7 +57,7 @@ async fn main() -> Result<()> {
     let raw_cfg = tokio::fs::read_to_string(&cli.config)
         .await
         .with_context(|| format!("failed to read config file: {}", cli.config.display()))?;
-    let config: AppConfig = toml::from_str(&raw_cfg)
+    let mut config: AppConfig = toml::from_str(&raw_cfg)
         .with_context(|| format!("failed to parse TOML config: {}", cli.config.display()))?;
 
     match cli.command {
@@ -63,11 +67,27 @@ async fn main() -> Result<()> {
                 collectors = config.collectors.len(),
                 outputs = config.outputs.len(),
                 publishers = config.publishers.len(),
+                bind = %config.server.bind,
                 "configuration is valid"
             );
             Ok(())
         }
-        Commands::Run { no_db } => {
+        Commands::Run { no_db, out_dir } => {
+            // N8: 支持 --out-dir 动态覆盖本地发布目录
+            if let Some(dir) = out_dir {
+                let dir_str = dir.to_string_lossy().into_owned();
+                let mut replaced = false;
+                for p in &mut config.publishers {
+                    if let PublisherConfig::Local { dir: d } = p {
+                        *d = dir_str.clone();
+                        replaced = true;
+                    }
+                }
+                if !replaced {
+                    config.publishers.push(PublisherConfig::Local { dir: dir_str });
+                }
+            }
+
             let store = if no_db {
                 None
             } else {
@@ -80,14 +100,21 @@ async fn main() -> Result<()> {
                 unique = report.unique_nodes,
                 tcp = report.tcp_passed,
                 alive = report.alive_nodes,
-                speed = report.speed_passed,
+                published_nodes = report.speed_passed,
+                final_verify_rate = report.final_verify_rate,
+                failed_sources = report.failed_sources,
                 elapsed_secs = report.elapsed_secs,
-                published = ?report.published_files,
                 "one-shot run finished"
             );
-            // P2-10: 输出单行机器可读 JSON 摘要，便于 CI 与监控脚本解析
             if let Ok(summary_json) = serde_json::to_string(&report) {
                 println!("SUMMARY_JSON={summary_json}");
+            }
+
+            // N8: 语义化退出码：0=全成功，2=全源失败(raw=0)，3=部分源失败但有产出
+            if report.collected_raw_nodes == 0 && report.failed_sources > 0 {
+                std::process::exit(2);
+            } else if report.failed_sources > 0 {
+                std::process::exit(3);
             }
             Ok(())
         }

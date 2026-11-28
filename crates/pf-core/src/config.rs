@@ -97,6 +97,9 @@ pub struct CheckerConfig {
     /// 达到目标高质量节点数后立即提前收尾（0 表示全量）
     #[serde(default = "default_target_nodes")]
     pub target_nodes: usize,
+    /// N6: 最低发布保底数量（低于此数自动降档速率门槛，0 表示不保底）
+    #[serde(default = "default_min_publish")]
+    pub min_publish: usize,
     #[serde(default = "default_tcp_timeout_ms")]
     pub tcp_timeout_ms: u64,
     #[serde(default = "default_alive_timeout_ms")]
@@ -135,6 +138,7 @@ impl Default for CheckerConfig {
             max_singbox_nodes: default_max_singbox_nodes(),
             max_rounds: default_max_rounds(),
             target_nodes: default_target_nodes(),
+            min_publish: default_min_publish(),
             tcp_timeout_ms: default_tcp_timeout_ms(),
             alive_timeout_ms: default_alive_timeout_ms(),
             speed_timeout_ms: default_speed_timeout_ms(),
@@ -181,6 +185,9 @@ fn default_max_rounds() -> usize {
 fn default_target_nodes() -> usize {
     250
 }
+fn default_min_publish() -> usize {
+    10
+}
 fn default_tcp_timeout_ms() -> u64 {
     1200
 }
@@ -191,13 +198,13 @@ fn default_speed_timeout_ms() -> u64 {
     5000
 }
 fn default_speed_max_bytes() -> usize {
-    2 * 1024 * 1024
+    4 * 1024 * 1024
 }
 fn default_alive_url() -> String {
     "http://www.gstatic.com/generate_204".to_string()
 }
 fn default_speed_url() -> String {
-    "https://speed.cloudflare.com/__down?bytes=2097152".to_string()
+    "https://speed.cloudflare.com/__down?bytes=4194304".to_string()
 }
 fn default_min_speed_mbps() -> f32 {
     0.5
@@ -254,7 +261,7 @@ impl Default for ServerConfig {
 }
 
 fn default_bind() -> String {
-    "0.0.0.0:8080".to_string()
+    "127.0.0.1:8080".to_string()
 }
 fn default_db_path() -> String {
     "sqlite://./data/proxyforge.db?mode=rwc".to_string()

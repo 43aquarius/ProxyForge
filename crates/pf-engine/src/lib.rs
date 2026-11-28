@@ -14,26 +14,36 @@ use pf_parser::{Deduplicator, UnifiedParser};
 use pf_publisher::build_publishers;
 use pf_storage::NodeStore;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{error, info, warn};
 
-/// 单次全链路运行报告（含机器可读汇总字段）
+/// 单次全链路运行报告（含 N1 分协议统计 + N6 保底标记 + N8 分阶段耗时与失败源数）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunReport {
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
     pub elapsed_secs: f64,
+    pub collect_secs: f64,
+    pub check_secs: f64,
+    pub publish_secs: f64,
     pub collected_raw_nodes: usize,
     pub unique_nodes: usize,
+    pub failed_sources: usize,
     pub tcp_passed: usize,
     pub alive_nodes: usize,
     pub speed_passed: usize,
+    pub final_verify_before: usize,
+    pub final_verify_after: usize,
+    pub final_verify_rate: f64,
+    pub speed_fallback_used: bool,
+    pub by_protocol: BTreeMap<String, usize>,
     pub published_files: Vec<String>,
 }
 
-/// ProxyForge 全链路编排引擎
 pub struct Engine {
     config: AppConfig,
     store: Option<NodeStore>,
@@ -62,12 +72,11 @@ impl Engine {
         self.progress_tx.subscribe()
     }
 
-    /// 执行一次完整的“mmdb 自检 → 多源发现 → 解析去重 → 真实 L1-L4 检测 → 整配置校验 → 持久化 → 发布”闭环
     pub async fn run_once(&self) -> CoreResult<(RunReport, Vec<CheckedNode>)> {
         let started_at = Utc::now();
         info!("ProxyForge run started");
 
-        // P1-5: 启动检测 GeoLite2-Country.mmdb / GeoLite2-ASN.mmdb，缺失时通过竞速镜像自动下载
+        // P1-5 / N10: 启动检测 GeoLite2 mmdb（缺失或超过 7 天自动更新）
         ensure_geoip_databases(
             self.config.checker.geoip_db_path.as_deref(),
             self.config.checker.asn_db_path.as_deref(),
@@ -75,20 +84,27 @@ impl Engine {
         )
         .await;
 
+        let t_collect_start = Utc::now();
+
         // 1. 多源并发采集
         let collectors = build_collectors(
             &self.config.collectors,
             self.config.proxy_url.as_deref(),
         );
         let (tx, mut rx) = mpsc::channel::<RawPayload>(256);
+        let failed_sources = Arc::new(AtomicUsize::new(0));
 
         let mut join_handles = Vec::with_capacity(collectors.len());
         for collector in collectors {
             let tx_clone = tx.clone();
+            let fail_cnt = Arc::clone(&failed_sources);
             join_handles.push(tokio::spawn(async move {
                 match collector.fetch(tx_clone).await {
                     Ok(n) => info!(collector = collector.name(), count = n, "collector finished"),
-                    Err(e) => warn!(collector = collector.name(), error = %e, "collector failed"),
+                    Err(e) => {
+                        fail_cnt.fetch_add(1, Ordering::Relaxed);
+                        warn!(collector = collector.name(), error = %e, "collector failed");
+                    }
                 }
             }));
         }
@@ -100,7 +116,7 @@ impl Engine {
         let mut collected_raw_nodes = 0usize;
         let mut unique_nodes = Vec::new();
 
-        // 优先注入 SQLite 历史存活优质节点池
+        // N7: 仅注入未入冷宫（fail_count < 3）且历史表现稳定的老节点
         if let Some(store) = &self.store {
             if let Ok(prev_nodes) = store.load_top_nodes(500).await {
                 let mut reused = 0usize;
@@ -111,7 +127,7 @@ impl Engine {
                     }
                 }
                 if reused > 0 {
-                    info!(reused, "injected historical alive nodes from SQLite pool");
+                    info!(reused, "injected healthy historical nodes from SQLite strike ledger");
                 }
             }
         }
@@ -129,35 +145,40 @@ impl Engine {
             let _ = h.await;
         }
 
+        let t_collect_end = Utc::now();
+        let collect_secs = round2((t_collect_end - t_collect_start).num_milliseconds() as f64 / 1000.0);
+
         let unique_count = unique_nodes.len();
         info!(
             raw = collected_raw_nodes,
             unique = unique_count,
+            collect_secs,
             "collection and deduplication complete"
         );
 
-        // 3. 严格真实口径的 L1–L4 检测流水线
+        // 3. 严格真实口径检测流水线（含 N1 Final Re-Verify 与 N6 min_publish 保底）
+        let t_check_start = Utc::now();
         let pipeline = CheckPipeline::new(
             self.config.checker.clone(),
             Some(self.progress_tx.clone()),
         );
         let (mut checked_nodes, stats) = pipeline.run_with_stats(unique_nodes).await?;
+        let t_check_end = Utc::now();
+        let check_secs = round2((t_check_end - t_check_start).num_milliseconds() as f64 / 1000.0);
 
-        // P0-2: 发布前对最终节点集执行 `sing-box check` 整配置校验，如有毒节点精准剔除直至通过
+        // 4. 发布前 sing-box check 整配置校验 + 持久化 + 多端发布
+        let t_pub_start = Utc::now();
         if !checked_nodes.is_empty() {
             checked_nodes = self.verify_and_clean_before_publish(checked_nodes).await;
         }
-
         let final_count = checked_nodes.len();
 
-        // 4. SQLite 持久化与 EMA 历史评分更新
         if let Some(store) = &self.store {
             if let Err(e) = store.upsert_checked_nodes(&checked_nodes).await {
                 warn!(error = %e, "failed to persist checked nodes to SQLite");
             }
         }
 
-        // 5. 原生格式转换与多端发布
         let publishers = build_publishers(&self.config.publishers);
         let mut published_files = Vec::new();
 
@@ -193,9 +214,8 @@ impl Engine {
         }
 
         let finished_at = Utc::now();
-        let elapsed_secs = ((finished_at - started_at).num_milliseconds() as f64 / 1000.0 * 100.0)
-            .round()
-            / 100.0;
+        let publish_secs = round2((finished_at - t_pub_start).num_milliseconds() as f64 / 1000.0);
+        let elapsed_secs = round2((finished_at - started_at).num_milliseconds() as f64 / 1000.0);
 
         if let Some(store) = &self.store {
             let _ = store
@@ -203,21 +223,35 @@ impl Engine {
                 .await;
         }
 
+        let final_verify_rate = if stats.final_verify_before > 0 {
+            round2((stats.final_verify_after as f64 / stats.final_verify_before as f64) * 100.0)
+        } else {
+            0.0
+        };
+
         let report = RunReport {
             started_at,
             finished_at,
             elapsed_secs,
+            collect_secs,
+            check_secs,
+            publish_secs,
             collected_raw_nodes,
             unique_nodes: unique_count,
+            failed_sources: failed_sources.load(Ordering::Relaxed),
             tcp_passed: stats.tcp_passed,
             alive_nodes: stats.alive_passed,
             speed_passed: final_count,
+            final_verify_before: stats.final_verify_before,
+            final_verify_after: stats.final_verify_after,
+            final_verify_rate,
+            speed_fallback_used: stats.speed_fallback_used,
+            by_protocol: stats.by_protocol,
             published_files,
         };
         Ok((report, checked_nodes))
     }
 
-    /// P0-2: 用 sing-box check 校验最终导出配置；若发现某个节点非法，按索引剔除后重校验直至通过
     async fn verify_and_clean_before_publish(&self, mut nodes: Vec<CheckedNode>) -> Vec<CheckedNode> {
         let check_profile = OutputProfile {
             name: "pre-publish-verify".into(),
@@ -240,7 +274,6 @@ impl Engine {
                     return nodes;
                 }
                 Err((Some(out_idx), msg)) => {
-                    // SingBoxConverter 在 outbounds 头部放了 2 个内置出站（ProxyForge-Auto + direct）
                     if out_idx >= 2 && (out_idx - 2) < nodes.len() {
                         let bad = nodes.remove(out_idx - 2);
                         warn!(
@@ -282,6 +315,10 @@ impl Engine {
         });
         Ok(Some(handle))
     }
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
 }
 
 fn build_collectors(configs: &[CollectorConfig], proxy_url: Option<&str>) -> Vec<Arc<dyn Collector>> {

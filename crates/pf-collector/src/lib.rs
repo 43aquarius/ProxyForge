@@ -158,9 +158,16 @@ async fn fetch_text_fast(
         let cand = mirror.rewrite_raw_url(url);
         match client.get(&cand).send().await {
             Ok(resp) if resp.status().is_success() => {
-                if let Ok(text) = resp.text().await {
-                    if text.trim().len() >= 20 {
-                        return Ok(text);
+                match resp.text().await {
+                    Ok(text) => {
+                        if text.trim().len() >= 20 {
+                            return Ok(text);
+                        }
+                        let preview: String = text.chars().take(80).collect();
+                        last_err = format!("empty/short body ({} bytes): {:?} ({cand})", text.len(), preview);
+                    }
+                    Err(e) => {
+                        last_err = format!("body read error: {e} ({cand})");
                     }
                 }
             }
@@ -567,7 +574,16 @@ struct GhContentEntry {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct DiscoveredCache {
+    #[serde(default)]
+    discovered_at: Option<String>,
     urls: Vec<String>,
+}
+
+fn is_blacklisted_url(url: &str) -> bool {
+    let lower = url.to_lowercase();
+    let fname = lower.rsplit('/').next().unwrap_or(&lower);
+    let bad_words = ["bad", "dead", "block", "blacklist", "fail", "invalid", "error", "test", "sample", "example"];
+    bad_words.iter().any(|bw| fname.contains(bw))
 }
 
 const CACHE_FILE: &str = "./data/discovered_sources.json";
@@ -675,8 +691,21 @@ impl Collector for GithubSearchCollector {
         // L1: 先并发拉取本地特征缓存里已验证的发现源（秒级命中，免 GitHub API 限流）
         if let Ok(raw_cache) = tokio::fs::read_to_string(CACHE_FILE).await {
             if let Ok(cache) = serde_json::from_str::<DiscoveredCache>(&raw_cache) {
-                let mut handles = Vec::new();
-                for url in cache.urls.into_iter().take(12) {
+                // N3: 缓存超过 7 天强制忽略并重新发现，且所有缓存 URL 同样过坏文件黑名单
+                let fresh = cache
+                    .discovered_at
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| (Utc::now() - dt.with_timezone(&Utc)) < chrono::Duration::days(7))
+                    .unwrap_or(false);
+                if fresh {
+                    let mut handles = Vec::new();
+                    for url in cache
+                        .urls
+                        .into_iter()
+                        .filter(|u| !is_blacklisted_url(u))
+                        .take(12)
+                    {
                     let c = self.client.clone();
                     let tx = tx.clone();
                     let has_proxy = self.has_proxy;
@@ -695,11 +724,14 @@ impl Collector for GithubSearchCollector {
                         }
                     }));
                 }
-                for h in handles {
-                    if let Ok(Some(u)) = h.await {
-                        discovered_urls.push(u);
-                        fetched_files += 1;
+                    for h in handles {
+                        if let Ok(Some(u)) = h.await {
+                            discovered_urls.push(u);
+                            fetched_files += 1;
+                        }
                     }
+                } else {
+                    info!("discovered_sources.json expired (>7d) or legacy format; forcing fresh GitHub discovery");
                 }
             }
         }
@@ -866,7 +898,7 @@ impl Collector for GithubSearchCollector {
             if let Some(parent) = Path::new(CACHE_FILE).parent() {
                 let _ = tokio::fs::create_dir_all(parent).await;
             }
-            if let Ok(json_str) = serde_json::to_string_pretty(&DiscoveredCache { urls: unique }) {
+            if let Ok(json_str) = serde_json::to_string_pretty(&DiscoveredCache { discovered_at: Some(Utc::now().to_rfc3339()), urls: unique }) {
                 let _ = tokio::fs::write(CACHE_FILE, json_str).await;
             }
         }
@@ -899,8 +931,14 @@ pub async fn ensure_geoip_databases(
     for (path_opt, raw_url) in tasks {
         let Some(path_str) = path_opt else { continue };
         let path = Path::new(path_str);
-        if path.exists() {
-            continue;
+        if let Ok(meta) = std::fs::metadata(path) {
+            if let Ok(modified) = meta.modified() {
+                if modified.elapsed().map(|d| d < Duration::from_secs(7 * 86400)).unwrap_or(false) {
+                    continue;
+                }
+            } else {
+                continue;
+            }
         }
 
         info!(path = %path.display(), "GeoLite2 mmdb missing; downloading via fastest mirror...");
