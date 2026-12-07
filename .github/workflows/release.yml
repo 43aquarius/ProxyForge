@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            platform: linux-aarch64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install aarch64 cross toolchain
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: Build ProxyForge
+        shell: bash
+        run: |
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+          export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
+          cargo build --release --target ${{ matrix.target }} --bin proxyforge
+
+      - name: Package (binary + dual-kernel sidecars + config)
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR="proxyforge-${{ matrix.platform }}"
+          mkdir -p "$DIR"
+          BIN="target/${{ matrix.target }}/release/proxyforge"
+          [ -f "$BIN" ] || BIN="target/${{ matrix.target }}/release/proxyforge.exe"
+          cp "$BIN" "$DIR/"
+          cp config.example.toml "$DIR/config.toml"
+
+          # v0.4.0 双内核：同时预置 sing-box 与 mihomo sidecar
+          if [ "${{ matrix.platform }}" = "windows-x86_64" ]; then
+            curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-windows-amd64.zip" -o /tmp/sb.zip
+            unzip -j -o /tmp/sb.zip "*/sing-box.exe" -d "$DIR/"
+            curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-windows-amd64-v1.19.13.zip" -o /tmp/mh.zip
+            unzip -j -o /tmp/mh.zip "*/mihomo.exe" -d "$DIR/"
+            printf '@echo off\r\nproxyforge.exe -c config.toml run\r\n' > "$DIR/run.bat"
+            printf '@echo off\r\nproxyforge.exe -c config.toml serve --run-on-start\r\n' > "$DIR/serve.bat"
+            powershell Compress-Archive -Path "$DIR" -DestinationPath "proxyforge-${{ matrix.platform }}.zip"
+          else
+            SB_ARCH="amd64"; MH_ARCH="amd64"
+            [ "${{ matrix.platform }}" = "linux-aarch64" ] && SB_ARCH="arm64" && MH_ARCH="arm64"
+            curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-linux-${SB_ARCH}.tar.gz" | tar -xz -C /tmp
+            cp /tmp/sing-box-*/sing-box "$DIR/"
+            curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-linux-${MH_ARCH}-v1.19.13.gz" -o /tmp/mihomo.gz
+            gunzip -c /tmp/mihomo.gz > "$DIR/mihomo"
+            chmod +x "$DIR/mihomo" "$DIR/proxyforge"
+            tar -czf "proxyforge-${{ matrix.platform }}.tar.gz" "$DIR"
+          fi
+          ls -la
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: proxyforge-${{ matrix.platform }}
+          path: proxyforge-${{ matrix.platform }}.*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: false
+
+      - name: Collect assets and generate SHA256SUMS
+        run: |
+          mkdir -p assets
+          find dist -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec cp {} assets/ \;
+          cd assets && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create draft release with assets
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            assets/*
