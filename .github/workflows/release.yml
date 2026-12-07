@@ -52,39 +52,51 @@ jobs:
           export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
           cargo build --release --target ${{ matrix.target }} --bin proxyforge
 
-      - name: Package (binary + dual-kernel sidecars + config)
+      - name: Package (Linux, bash + GNU tar)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           DIR="proxyforge-${{ matrix.platform }}"
           mkdir -p "$DIR"
-          BIN="target/${{ matrix.target }}/release/proxyforge"
-          [ -f "$BIN" ] || BIN="target/${{ matrix.target }}/release/proxyforge.exe"
-          cp "$BIN" "$DIR/"
+          cp "target/${{ matrix.target }}/release/proxyforge" "$DIR/"
           cp config.example.toml "$DIR/config.toml"
 
           # v0.4.0 双内核：同时预置 sing-box 与 mihomo sidecar
-          if [ "${{ matrix.platform }}" = "windows-x86_64" ]; then
-            curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-windows-amd64.zip" -o /tmp/sb.zip
-            mkdir -p /tmp/sbx && tar -xf /tmp/sb.zip -C /tmp/sbx
-            find /tmp/sbx -name "sing-box.exe" -exec cp {} "$DIR/" \;
-            curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-windows-amd64-v1.19.13.zip" -o /tmp/mh.zip
-            mkdir -p /tmp/mhx && tar -xf /tmp/mh.zip -C /tmp/mhx
-            find /tmp/mhx -name "mihomo.exe" -exec cp {} "$DIR/" \;
-            printf '@echo off\r\nproxyforge.exe -c config.toml run\r\n' > "$DIR/run.bat"
-            printf '@echo off\r\nproxyforge.exe -c config.toml serve --run-on-start\r\n' > "$DIR/serve.bat"
-            powershell Compress-Archive -Path "$DIR" -DestinationPath "proxyforge-${{ matrix.platform }}.zip"
-          else
-            SB_ARCH="amd64"; MH_ARCH="amd64"
-            [ "${{ matrix.platform }}" = "linux-aarch64" ] && SB_ARCH="arm64" && MH_ARCH="arm64"
-            curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-linux-${SB_ARCH}.tar.gz" | tar -xz -C /tmp
-            cp /tmp/sing-box-*/sing-box "$DIR/"
-            curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-linux-${MH_ARCH}-v1.19.13.gz" -o /tmp/mihomo.gz
-            gunzip -c /tmp/mihomo.gz > "$DIR/mihomo"
-            chmod +x "$DIR/mihomo" "$DIR/proxyforge"
-            tar -czf "proxyforge-${{ matrix.platform }}.tar.gz" "$DIR"
-          fi
+          SB_ARCH="amd64"; MH_ARCH="amd64"
+          [ "${{ matrix.platform }}" = "linux-aarch64" ] && SB_ARCH="arm64" && MH_ARCH="arm64"
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-linux-${SB_ARCH}.tar.gz" | tar -xz -C /tmp
+          cp /tmp/sing-box-*/sing-box "$DIR/"
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-linux-${MH_ARCH}-v1.19.13.gz" -o /tmp/mihomo.gz
+          gunzip -c /tmp/mihomo.gz > "$DIR/mihomo"
+          chmod +x "$DIR/mihomo" "$DIR/proxyforge"
+          tar -czf "proxyforge-${{ matrix.platform }}.tar.gz" "$DIR"
           ls -la
+
+      - name: Package (Windows, pwsh Expand-Archive)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $DIR = "proxyforge-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $DIR | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/proxyforge.exe" "$DIR/"
+          Copy-Item "config.example.toml" "$DIR/config.toml"
+
+          $tmp = $env:RUNNER_TEMP
+          curl.exe -fsSL -o "$tmp\sb.zip" "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-windows-amd64.zip"
+          Expand-Archive -Path "$tmp\sb.zip" -DestinationPath "$tmp\sbx" -Force
+          Copy-Item (Get-ChildItem -Recurse "$tmp\sbx" -Filter "sing-box.exe" | Select-Object -First 1).FullName "$DIR/"
+
+          curl.exe -fsSL -o "$tmp\mh.zip" "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-windows-amd64-v1.19.13.zip"
+          Expand-Archive -Path "$tmp\mh.zip" -DestinationPath "$tmp\mhx" -Force
+          Copy-Item (Get-ChildItem -Recurse "$tmp\mhx" -Filter "mihomo.exe" | Select-Object -First 1).FullName "$DIR/"
+
+          Set-Content -Path "$DIR\run.bat" -Value "@echo off`r`nproxyforge.exe -c config.toml run" -Encoding ascii
+          Set-Content -Path "$DIR\serve.bat" -Value "@echo off`r`nproxyforge.exe -c config.toml serve --run-on-start" -Encoding ascii
+
+          Compress-Archive -Path $DIR -DestinationPath "proxyforge-windows-x86_64.zip"
+          Get-ChildItem
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
