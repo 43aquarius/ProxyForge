@@ -73,28 +73,51 @@ jobs:
           tar -czf "proxyforge-${{ matrix.platform }}.tar.gz" "$DIR"
           ls -la
 
-      - name: Package (Windows, pwsh Expand-Archive)
+      - name: Win-verify build output exists
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "target/x86_64-pc-windows-msvc/release/proxyforge.exe")) {
+            Get-ChildItem -Recurse target -Filter "*.exe" | Select-Object FullName
+            throw "proxyforge.exe not found under target/x86_64-pc-windows-msvc/release/"
+          }
+          Get-Item "target/x86_64-pc-windows-msvc/release/proxyforge.exe" | Select-Object Name,Length
+
+      - name: Win-stage package dir
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
           $DIR = "proxyforge-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $DIR | Out-Null
-          Copy-Item "target/x86_64-pc-windows-msvc/release/proxyforge.exe" "$DIR/"
-          Copy-Item "config.example.toml" "$DIR/config.toml"
+          Copy-Item "target/x86_64-pc-windows-msvc/release/proxyforge.exe" $DIR
+          Copy-Item "config.example.toml" "$DIR\config.toml"
+          Get-ChildItem $DIR
 
+      - name: Win-fetch sing-box sidecar
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
           $tmp = $env:RUNNER_TEMP
           curl.exe -fsSL -o "$tmp\sb.zip" "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-windows-amd64.zip"
           Expand-Archive -Path "$tmp\sb.zip" -DestinationPath "$tmp\sbx" -Force
-          Copy-Item (Get-ChildItem -Recurse "$tmp\sbx" -Filter "sing-box.exe" | Select-Object -First 1).FullName "$DIR/"
+          Copy-Item (Get-ChildItem -Recurse "$tmp\sbx" -Filter "sing-box.exe" | Select-Object -First 1).FullName "proxyforge-windows-x86_64\"
 
+      - name: Win-fetch mihomo sidecar
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tmp = $env:RUNNER_TEMP
           curl.exe -fsSL -o "$tmp\mh.zip" "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-windows-amd64-v1.19.13.zip"
           Expand-Archive -Path "$tmp\mh.zip" -DestinationPath "$tmp\mhx" -Force
-          Copy-Item (Get-ChildItem -Recurse "$tmp\mhx" -Filter "mihomo.exe" | Select-Object -First 1).FullName "$DIR/"
+          Copy-Item (Get-ChildItem -Recurse "$tmp\mhx" -Filter "mihomo.exe" | Select-Object -First 1).FullName "proxyforge-windows-x86_64\"
 
+      - name: Win-write bat helpers and compress
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $DIR = "proxyforge-windows-x86_64"
           Set-Content -Path "$DIR\run.bat" -Value "@echo off`r`nproxyforge.exe -c config.toml run" -Encoding ascii
           Set-Content -Path "$DIR\serve.bat" -Value "@echo off`r`nproxyforge.exe -c config.toml serve --run-on-start" -Encoding ascii
-
           Compress-Archive -Path $DIR -DestinationPath "proxyforge-windows-x86_64.zip"
           Get-ChildItem
 
