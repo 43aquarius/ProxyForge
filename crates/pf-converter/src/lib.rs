@@ -1,5 +1,6 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use chrono::Utc;
 use minijinja::{context, Environment};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use pf_core::config::OutputProfile;
@@ -67,6 +68,13 @@ pub fn render_display_name(node: &CheckedNode, template: &str) -> String {
         .unwrap_or(0);
     let unlocks = format_unlock_tags(node.result.unlocks);
     let ip_type = format!("{:?}", node.result.ip_type);
+    // R2/R6: 历史通过轮数（稳定核）与验证数据年龄（分钟）作为命名模板变量
+    let runs = node.result.success_runs.unwrap_or(0);
+    let age_min = node
+        .result
+        .checked_at
+        .map(|t| (Utc::now() - t).num_minutes().max(0))
+        .unwrap_or(0);
 
     env.get_template("name")
         .and_then(|t| {
@@ -77,6 +85,8 @@ pub fn render_display_name(node: &CheckedNode, template: &str) -> String {
                 latency => latency,
                 unlocks => unlocks,
                 ip_type => ip_type,
+                runs => runs,
+                age_min => age_min,
                 name => &node.node.name,
             })
         })
@@ -113,6 +123,9 @@ fn unique_name(
 }
 
 pub struct ClashConverter;
+
+/// R2: 历史验证通过轮数达到该阈值的节点进入「稳定核」分组
+pub const STABLE_CORE_MIN_RUNS: i64 = 3;
 
 impl Converter for ClashConverter {
     fn format_id(&self) -> &'static str {
@@ -243,6 +256,15 @@ impl Converter for ClashConverter {
             by_country.entry(cc).or_default().push(pname.clone());
         }
 
+        // R2: 稳定核分组（历史验证通过 >= STABLE_CORE_MIN_RUNS 轮的节点单独成组，优先展示）
+        let stable_names: Vec<String> = nodes
+            .iter()
+            .take(limit)
+            .zip(proxy_names.iter())
+            .filter(|(item, _)| item.result.success_runs.unwrap_or(0) >= STABLE_CORE_MIN_RUNS)
+            .map(|(_, pname)| pname.clone())
+            .collect();
+
         let all_proxies = if proxy_names.is_empty() {
             vec!["DIRECT".to_string()]
         } else {
@@ -271,6 +293,9 @@ impl Converter for ClashConverter {
             "♻️ 自动选择".to_string(),
             "🔯 故障转移".to_string(),
         ];
+        if !stable_names.is_empty() {
+            selector_items.push("⭐ 稳定核".to_string());
+        }
         selector_items.extend(country_group_names);
         selector_items.push("DIRECT".to_string());
 
@@ -296,6 +321,16 @@ impl Converter for ClashConverter {
                 "interval": 300
             }),
         ];
+        if !stable_names.is_empty() {
+            proxy_groups.push(json!({
+                "name": "⭐ 稳定核",
+                "type": "url-test",
+                "proxies": stable_names,
+                "url": "http://www.gstatic.com/generate_204",
+                "interval": 300,
+                "tolerance": 50
+            }));
+        }
         proxy_groups.extend(country_groups);
 
         let doc = json!({
@@ -398,22 +433,39 @@ impl Converter for SingBoxConverter {
             outbounds.push(Value::Object(m));
         }
 
+        // R2: Sing-box 侧同样输出稳定核 urltest 组（历史通过 >= 3 轮）
+        let stable_tags: Vec<String> = nodes
+            .iter()
+            .take(limit)
+            .zip(tags.iter())
+            .filter(|(item, _)| item.result.success_runs.unwrap_or(0) >= STABLE_CORE_MIN_RUNS)
+            .map(|(_, tag)| tag.clone())
+            .collect();
+
         let group_tags = if tags.is_empty() {
             vec!["direct".to_string()]
         } else {
             tags
         };
 
-        let mut all_outbounds = vec![
-            json!({
+        let mut all_outbounds: Vec<Value> = Vec::new();
+        if !stable_tags.is_empty() {
+            all_outbounds.push(json!({
                 "type": "urltest",
-                "tag": "ProxyForge-Auto",
-                "outbounds": group_tags,
+                "tag": "ProxyForge-Stable",
+                "outbounds": stable_tags,
                 "url": "http://www.gstatic.com/generate_204",
                 "interval": "5m"
-            }),
-            json!({ "type": "direct", "tag": "direct" }),
-        ];
+            }));
+        }
+        all_outbounds.push(json!({
+            "type": "urltest",
+            "tag": "ProxyForge-Auto",
+            "outbounds": group_tags,
+            "url": "http://www.gstatic.com/generate_204",
+            "interval": "5m"
+        }));
+        all_outbounds.push(json!({ "type": "direct", "tag": "direct" }));
         all_outbounds.extend(outbounds);
 
         let doc = json!({
@@ -547,5 +599,36 @@ mod tests {
         };
         let yaml = ClashConverter.convert(&[n1, n2], &profile).unwrap();
         assert!(yaml.contains("UN | 0.0Mbps | 0ms #2"));
+    }
+
+    #[test]
+    fn stable_core_group_and_template_vars() {
+        let mut n = CheckedNode::new(Arc::new(NodeIR {
+            fingerprint: [3u8; 32],
+            name: "s".into(),
+            source: "t".into(),
+            server: "3.3.3.3".into(),
+            port: 443,
+            protocol: Protocol::Trojan {
+                password: "p".into(),
+            },
+            tls: None,
+            transport: None,
+        }));
+        n.result.success_runs = Some(5);
+        n.result.country_code = Some("US".into());
+        let profile = OutputProfile {
+            name: "clash".into(),
+            format: "clash".into(),
+            filename: "clash.yaml".into(),
+            rename_template: Some("{{ flag }} {{ country }} | 历{{ runs }}轮".into()),
+            max_nodes: None,
+        };
+        let yaml = ClashConverter.convert(&[n.clone()], &profile).unwrap();
+        assert!(yaml.contains("⭐ 稳定核"), "stable core group must be emitted");
+        assert!(yaml.contains("历5轮"), "runs template var must render");
+
+        let sb = SingBoxConverter.convert(&[n], &profile).unwrap();
+        assert!(sb.contains("ProxyForge-Stable"));
     }
 }

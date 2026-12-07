@@ -15,4 +15,5 @@ tokio = { workspace = true }
 chrono = { workspace = true }
 cron = { workspace = true }
 serde = { workspace = true }
+hex = { workspace = true }
 tracing = { workspace = true }

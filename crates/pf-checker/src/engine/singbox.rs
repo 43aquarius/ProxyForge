@@ -31,6 +31,17 @@ pub enum SpawnError {
     Other(CoreError),
 }
 
+impl std::fmt::Display for SpawnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SpawnError::BadNode { orig_idx, message } => {
+                write!(f, "kernel rejected node[{orig_idx}]: {message}")
+            }
+            SpawnError::Other(e) => write!(f, "{e}"),
+        }
+    }
+}
+
 impl SingBoxBatchEngine {
     /// 启动当前批次的 sing-box 子进程，若配置校验指出 outbound[N] 则精确返回原始节点索引
     pub async fn spawn_checked(
@@ -248,7 +259,7 @@ pub fn extract_outbound_index(stderr: &str) -> Option<usize> {
 
 static NEXT_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(22000);
 
-fn allocate_ephemeral_ports(count: usize) -> CoreResult<Vec<u16>> {
+pub(crate) fn allocate_ephemeral_ports(count: usize) -> CoreResult<Vec<u16>> {
     let mut ports = Vec::with_capacity(count);
     let mut attempts = 0usize;
     while ports.len() < count && attempts < count * 20 + 1000 {

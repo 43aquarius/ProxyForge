@@ -165,6 +165,83 @@ impl Publisher for WebDavPublisher {
     }
 }
 
+/// 通用 Webhook 发布器（R5：PUT/POST 到任意 HTTP 目标，适配自建订阅服务 / Cloudflare Worker / R2 等）
+pub struct HttpHookPublisher {
+    url: String,
+    method: String,
+    token_env: Option<String>,
+    content_type: String,
+    client: reqwest::Client,
+}
+
+impl HttpHookPublisher {
+    pub fn new(
+        url: String,
+        method: String,
+        token_env: Option<String>,
+        content_type: String,
+    ) -> Self {
+        Self {
+            url,
+            method,
+            token_env,
+            content_type,
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .unwrap(),
+        }
+    }
+}
+
+#[async_trait]
+impl Publisher for HttpHookPublisher {
+    fn target_name(&self) -> &str {
+        "http_hook"
+    }
+
+    async fn publish(&self, filename: &str, content: &str) -> CoreResult<()> {
+        let method = reqwest::Method::from_bytes(self.method.to_uppercase().as_bytes()).map_err(|e| {
+            CoreError::Publish {
+                target: "http_hook".into(),
+                message: format!("invalid http method '{}': {e}", self.method),
+            }
+        })?;
+
+        let mut req = self
+            .client
+            .request(method, &self.url)
+            .header(reqwest::header::CONTENT_TYPE, &self.content_type)
+            .header("X-PF-Filename", filename)
+            .body(content.to_string());
+
+        if let Some(env) = &self.token_env {
+            let token = std::env::var(env).map_err(|_| CoreError::Publish {
+                target: "http_hook".into(),
+                message: format!("environment variable '{}' is not set", env),
+            })?;
+            req = req.bearer_auth(token);
+        }
+
+        let resp = req.send().await.map_err(|e| CoreError::Publish {
+            target: "http_hook".into(),
+            message: e.to_string(),
+        })?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Publish {
+                target: "http_hook".into(),
+                message: format!("HTTP {status}: {err_text}"),
+            });
+        }
+
+        info!(url = %self.url, filename, "published subscription via http hook");
+        Ok(())
+    }
+}
+
 /// 根据配置批量构建 Publisher 实例
 pub fn build_publishers(configs: &[PublisherConfig]) -> Vec<Arc<dyn Publisher>> {
     configs
@@ -183,6 +260,17 @@ pub fn build_publishers(configs: &[PublisherConfig]) -> Vec<Arc<dyn Publisher>> 
                     url.clone(),
                     username_env.clone(),
                     password_env.clone(),
+                )),
+                PublisherConfig::HttpHook {
+                    url,
+                    method,
+                    token_env,
+                    content_type,
+                } => Arc::new(HttpHookPublisher::new(
+                    url.clone(),
+                    method.clone(),
+                    token_env.clone(),
+                    content_type.clone(),
                 )),
             }
         })

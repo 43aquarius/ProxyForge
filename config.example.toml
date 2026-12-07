@@ -18,6 +18,13 @@ max_rounds = 6
 target_nodes = 250
 # N6: 最低发布保底数量（低于此数自动降档速率门槛 0.5 -> 0.1 -> 0.0，保住订阅有货）
 min_publish = 10
+# R1: 双内核终验——发布前在 sing-box 复验基础上再用 mihomo 复验一遍，双内核全过才发布
+# （mihomo 二进制缺失时自动跳过并告警，不影响单内核发布）
+dual_kernel_reverify = true
+mihomo_bin = "mihomo"
+# R3: 终验失败节点延迟复测一次再判死（给分钟级抖动节点二次机会）
+final_reverify_retry = true
+final_retry_delay_ms = 1500
 tcp_timeout_ms = 1200
 alive_timeout_ms = 4500
 speed_timeout_ms = 5000
@@ -44,6 +51,10 @@ name = "gh-auto-discover-clash-v2ray"
 query = "free clash v2ray nodes subscribe"
 max_repos = 8
 
+# rename_template 可用变量：flag country speed latency unlocks ip_type name
+# v0.4.0 新增：runs（历史验证通过轮数）、age_min（验证数据年龄分钟数）
+# 示例："{{ flag }} {{ country }} | {{ speed }}Mbps{% if runs >= 3 %} | 稳{{ runs }}轮{% endif %}"
+
 [[outputs]]
 name = "clash-meta"
 format = "clash"
@@ -68,6 +79,14 @@ max_nodes = 300
 [[publishers]]
 kind = "local"
 dir = "./dist"
+
+# R5: 通用 HTTP Webhook 发布器示例（PUT/POST 到自建订阅服务 / Cloudflare Worker / R2 等）
+# [[publishers]]
+# kind = "http_hook"
+# url = "https://example.com/api/subscribe"
+# method = "PUT"
+# token_env = "PF_HOOK_TOKEN"        # 可选：Bearer 鉴权环境变量名
+# content_type = "text/yaml; charset=utf-8"
 
 [server]
 # N5: 默认仅监听本机回环地址；若改为 0.0.0.0:8080 对外提供服务，必须设置 auth_token 否则拒绝启动

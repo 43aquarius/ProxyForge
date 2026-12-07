@@ -25,6 +25,9 @@ pub struct AppState {
     pub engine: Arc<Engine>,
     pub latest_nodes: Arc<RwLock<Vec<CheckedNode>>>,
     pub running: Arc<RwLock<bool>>,
+    /// R8: 订阅拉取统计（format -> 累计次数）与最近拉取时间
+    pub sub_hits: Arc<std::sync::Mutex<std::collections::BTreeMap<String, u64>>>,
+    pub last_sub_fetch: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +42,10 @@ struct StatsResponse {
     is_running: bool,
     bind: String,
     cron: Option<String>,
+    /// R8: 各格式订阅累计拉取次数
+    sub_hits: std::collections::BTreeMap<String, u64>,
+    /// R8: 最近一次订阅拉取时间（RFC3339）
+    last_sub_fetch: Option<String>,
 }
 
 /// 启动 Axum HTTP 订阅分发服务、WebSocket 实时进度流与内嵌 Web 控制台
@@ -52,6 +59,8 @@ pub async fn serve(engine: Arc<Engine>, run_on_start: bool) -> CoreResult<()> {
         engine: Arc::clone(&engine),
         latest_nodes: Arc::new(RwLock::new(initial_nodes)),
         running: Arc::new(RwLock::new(false)),
+        sub_hits: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
+        last_sub_fetch: Arc::new(std::sync::Mutex::new(None)),
     };
 
     if run_on_start {
@@ -136,6 +145,17 @@ async fn handle_subscription(
         return (StatusCode::UNAUTHORIZED, "Invalid or missing token").into_response();
     }
 
+    // R8: 记录订阅拉取统计
+    {
+        let fmt = format.to_lowercase();
+        if let Ok(mut hits) = state.sub_hits.lock() {
+            *hits.entry(fmt).or_insert(0) += 1;
+        }
+        if let Ok(mut last) = state.last_sub_fetch.lock() {
+            *last = Some(chrono::Utc::now().to_rfc3339());
+        }
+    }
+
     let nodes = state.latest_nodes.read().await;
     let profile = OutputProfile {
         name: format.clone(),
@@ -164,11 +184,23 @@ async fn handle_subscription(
 async fn handle_stats(State(state): State<AppState>) -> Json<StatsResponse> {
     let count = state.latest_nodes.read().await.len();
     let is_running = *state.running.read().await;
+    let sub_hits = state
+        .sub_hits
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let last_sub_fetch = state
+        .last_sub_fetch
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
     Json(StatsResponse {
         node_count: count,
         is_running,
         bind: state.engine.config().server.bind.clone(),
         cron: state.engine.config().server.cron.clone(),
+        sub_hits,
+        last_sub_fetch,
     })
 }
 
@@ -235,7 +267,7 @@ async fn stream_progress(mut socket: WebSocket, state: AppState) {
 async fn handle_metrics(State(state): State<AppState>) -> Response {
     let count = state.latest_nodes.read().await.len();
     let running = if *state.running.read().await { 1 } else { 0 };
-    let body = format!(
+    let mut body = format!(
         "# HELP proxyforge_alive_nodes Current number of healthy proxy nodes\n\
          # TYPE proxyforge_alive_nodes gauge\n\
          proxyforge_alive_nodes {count}\n\
@@ -243,6 +275,16 @@ async fn handle_metrics(State(state): State<AppState>) -> Response {
          # TYPE proxyforge_pipeline_running gauge\n\
          proxyforge_pipeline_running {running}\n"
     );
+    // R8: 订阅拉取计数器（按格式分维度）
+    if let Ok(hits) = state.sub_hits.lock() {
+        body.push_str(
+            "# HELP proxyforge_sub_fetch_total Subscription fetches per format\n\
+             # TYPE proxyforge_sub_fetch_total counter\n",
+        );
+        for (fmt, cnt) in hits.iter() {
+            body.push_str(&format!("proxyforge_sub_fetch_total{{format=\"{fmt}\"}} {cnt}\n"));
+        }
+    }
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
 

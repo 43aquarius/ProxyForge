@@ -100,6 +100,18 @@ pub struct CheckerConfig {
     /// N6: 最低发布保底数量（低于此数自动降档速率门槛，0 表示不保底）
     #[serde(default = "default_min_publish")]
     pub min_publish: usize,
+    /// R1: 双内核终验——发布前在 sing-box 复验基础上再用 mihomo 复验一遍，双内核全过才发布
+    #[serde(default = "default_true")]
+    pub dual_kernel_reverify: bool,
+    /// R1: mihomo (Clash Meta) 内核二进制路径；文件缺失时自动跳过双内核复验并告警（优雅降级）
+    #[serde(default = "default_mihomo_bin")]
+    pub mihomo_bin: String,
+    /// R3: 终验失败节点延迟复测一次再判死（给分钟级抖动节点二次机会）
+    #[serde(default = "default_true")]
+    pub final_reverify_retry: bool,
+    /// R3: 终验失败后的延迟复测间隔毫秒数
+    #[serde(default = "default_final_retry_delay_ms")]
+    pub final_retry_delay_ms: u64,
     #[serde(default = "default_tcp_timeout_ms")]
     pub tcp_timeout_ms: u64,
     #[serde(default = "default_alive_timeout_ms")]
@@ -139,6 +151,10 @@ impl Default for CheckerConfig {
             max_rounds: default_max_rounds(),
             target_nodes: default_target_nodes(),
             min_publish: default_min_publish(),
+            dual_kernel_reverify: true,
+            mihomo_bin: default_mihomo_bin(),
+            final_reverify_retry: true,
+            final_retry_delay_ms: default_final_retry_delay_ms(),
             tcp_timeout_ms: default_tcp_timeout_ms(),
             alive_timeout_ms: default_alive_timeout_ms(),
             speed_timeout_ms: default_speed_timeout_ms(),
@@ -187,6 +203,12 @@ fn default_target_nodes() -> usize {
 }
 fn default_min_publish() -> usize {
     10
+}
+fn default_mihomo_bin() -> String {
+    "mihomo".to_string()
+}
+fn default_final_retry_delay_ms() -> u64 {
+    1500
 }
 fn default_tcp_timeout_ms() -> u64 {
     1200
@@ -237,6 +259,15 @@ pub enum PublisherConfig {
         username_env: Option<String>,
         password_env: Option<String>,
     },
+    /// R5: 通用 HTTP Webhook（PUT/POST 到任意订阅服务，可选 Bearer 鉴权）
+    HttpHook {
+        url: String,
+        #[serde(default = "default_http_method")]
+        method: String,
+        token_env: Option<String>,
+        #[serde(default = "default_http_content_type")]
+        content_type: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -262,6 +293,12 @@ impl Default for ServerConfig {
 
 fn default_bind() -> String {
     "127.0.0.1:8080".to_string()
+}
+fn default_http_method() -> String {
+    "POST".to_string()
+}
+fn default_http_content_type() -> String {
+    "text/plain; charset=utf-8".to_string()
 }
 fn default_db_path() -> String {
     "sqlite://./data/proxyforge.db?mode=rwc".to_string()

@@ -1,3 +1,4 @@
+use crate::engine::mihomo::MihomoBatchEngine;
 use crate::engine::singbox::{SingBoxBatchEngine, SpawnError};
 use crate::scoring::compute_score;
 use crate::stage_alive::AliveCheckStage;
@@ -13,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, Semaphore};
+use tokio::time::sleep;
 use tracing::{error, info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,8 +34,22 @@ pub struct PipelineStats {
     pub speed_passed: usize,
     pub final_verify_before: usize,
     pub final_verify_after: usize,
+    /// R3: 终验首道失败后延迟复测救回的节点数
+    pub retry_rescued: usize,
+    /// R1: 是否实际执行了 mihomo 双内核终验（二进制缺失时为 false 并优雅降级）
+    pub dual_kernel_used: bool,
+    /// R1: mihomo 复验后幸存节点数（未执行时为 None）
+    pub dual_kernel_after: Option<usize>,
     pub speed_fallback_used: bool,
     pub by_protocol: BTreeMap<String, usize>,
+}
+
+/// 终验阶段统计（R1/R3）
+#[derive(Debug, Clone, Default)]
+pub struct FinalVerifyStats {
+    pub retry_rescued: usize,
+    pub dual_kernel_used: bool,
+    pub dual_kernel_after: Option<usize>,
 }
 
 /// v0.3.0 高可信度流式检测流水线：
@@ -238,12 +254,12 @@ impl CheckPipeline {
             }
         }
 
-        // N1: 发布前对最终名单做一次秒级 Final Re-Verify（淘汰测完即死节点，把真活率拉向 90%+）
+        // N1+R1+R3: 发布前终验（sing-box 复验 -> 延迟复测 -> mihomo 双内核）
         let final_verify_before = selected.len();
-        let mut final_nodes = if !selected.is_empty() {
+        let (mut final_nodes, fv_stats) = if !selected.is_empty() {
             self.final_reverify(selected, &alive_stage).await
         } else {
-            Vec::new()
+            (Vec::new(), FinalVerifyStats::default())
         };
         let final_verify_after = final_nodes.len();
 
@@ -268,6 +284,9 @@ impl CheckPipeline {
             speed_passed: final_nodes.len(),
             final_verify_before,
             final_verify_after,
+            retry_rescued: fv_stats.retry_rescued,
+            dual_kernel_used: fv_stats.dual_kernel_used,
+            dual_kernel_after: fv_stats.dual_kernel_after,
             speed_fallback_used,
             by_protocol,
         };
@@ -277,6 +296,9 @@ impl CheckPipeline {
             alive_passed = stats.alive_passed,
             final_verify_before = stats.final_verify_before,
             final_verify_after = stats.final_verify_after,
+            retry_rescued = stats.retry_rescued,
+            dual_kernel_used = stats.dual_kernel_used,
+            dual_kernel_after = ?stats.dual_kernel_after,
             by_protocol = ?stats.by_protocol,
             "check pipeline finished (100% L2 + final re-verified)"
         );
@@ -291,16 +313,23 @@ impl CheckPipeline {
         Ok((final_nodes, stats))
     }
 
-    /// N1: 发布前秒级 Final Re-Verify（对最终待发布节点统一再过一次 204 真实测活）
+    /// N1+R1+R3: 发布前终验三段式
+    /// 1) sing-box 内核复验（保留毒节点外科剔除）
+    /// 2) R3: 首道失败节点延迟 final_retry_delay_ms 后复测一次，救回分钟级抖动节点
+    /// 3) R1: mihomo 第二内核复验，双内核全过才发布；mihomo 缺失/启动失败时优雅降级保留 sing-box 结果
     async fn final_reverify(
         &self,
         mut pool: Vec<CheckedNode>,
         alive_stage: &Arc<AliveCheckStage>,
-    ) -> Vec<CheckedNode> {
+    ) -> (Vec<CheckedNode>, FinalVerifyStats) {
+        let mut stats = FinalVerifyStats::default();
+        let timeout_ms = self.config.alive_timeout_ms.min(3500);
+
+        // --- 第 1 道：sing-box（毒节点外科剔除循环） ---
         let mut removals = 0usize;
         let engine = loop {
             if pool.is_empty() {
-                return Vec::new();
+                return (Vec::new(), stats);
             }
             match SingBoxBatchEngine::spawn_checked(&self.config.singbox_bin, &pool).await {
                 Ok(e) => break Arc::new(e),
@@ -309,38 +338,180 @@ impl CheckPipeline {
                     pool.remove(orig_idx);
                     warn!(reason = %message, "final_reverify removed invalid node");
                 }
-                Err(_) => return pool,
+                Err(e) => {
+                    warn!(error = %e, "final_reverify sing-box spawn failed; skipping final re-verify");
+                    return (pool, stats);
+                }
             }
         };
 
-        let timeout_ms = self.config.alive_timeout_ms.min(3500);
-        let verified: Vec<CheckedNode> = stream::iter(pool.into_iter().enumerate())
+        let stage1: Vec<(CheckedNode, bool)> = stream::iter(pool.into_iter().enumerate())
             .map(|(idx, mut node)| {
                 let eng = Arc::clone(&engine);
                 let a_st = Arc::clone(alive_stage);
                 async move {
-                    let client = eng.build_client(idx, timeout_ms + 1000).ok()?;
-                    let ctx = CheckContext {
-                        timeout_ms,
-                        proxy_client: Some(client),
+                    let ok = match eng.build_client(idx, timeout_ms + 1000) {
+                        Ok(client) => {
+                            let ctx = CheckContext {
+                                timeout_ms,
+                                proxy_client: Some(client),
+                            };
+                            if a_st.check(&mut node, &ctx).await {
+                                node.result.score = compute_score(&node.result);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Err(_) => false,
                     };
-                    if a_st.check(&mut node, &ctx).await {
-                        node.result.score = compute_score(&node.result);
-                        Some(node)
-                    } else {
-                        None
-                    }
+                    (node, ok)
                 }
             })
             .buffer_unordered(128)
-            .filter_map(|x| async move { x })
             .collect()
             .await;
-
         if let Ok(eng) = Arc::try_unwrap(engine) {
             eng.shutdown().await;
         }
-        verified
+        let (mut passed, mut failed): (Vec<CheckedNode>, Vec<CheckedNode>) = {
+            let (p, f): (Vec<_>, Vec<_>) = stage1.into_iter().partition(|(_, ok)| *ok);
+            (
+                p.into_iter().map(|(n, _)| n).collect(),
+                f.into_iter().map(|(n, _)| n).collect(),
+            )
+        };
+
+        // --- 第 2 道（R3）：失败节点延迟复测 ---
+        if self.config.final_reverify_retry && !failed.is_empty() {
+            let delay = self.config.final_retry_delay_ms.clamp(200, 10_000);
+            info!(
+                count = failed.len(),
+                delay_ms = delay,
+                "R3: re-testing final re-verify failures after delay"
+            );
+            sleep(Duration::from_millis(delay)).await;
+            let retry_engine = loop {
+                if failed.is_empty() {
+                    break None;
+                }
+                match SingBoxBatchEngine::spawn_checked(&self.config.singbox_bin, &failed).await {
+                    Ok(e) => break Some(Arc::new(e)),
+                    Err(SpawnError::BadNode { orig_idx, message }) => {
+                        failed.remove(orig_idx);
+                        warn!(reason = %message, "R3 retry removed invalid node");
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "R3 retry sing-box spawn failed");
+                        break None;
+                    }
+                }
+            };
+            if let Some(eng) = retry_engine {
+                let stage2: Vec<(CheckedNode, bool)> = stream::iter(failed.into_iter().enumerate())
+                    .map(|(idx, mut node)| {
+                        let eng = Arc::clone(&eng);
+                        let a_st = Arc::clone(alive_stage);
+                        async move {
+                            let ok = match eng.build_client(idx, timeout_ms + 1000) {
+                                Ok(client) => {
+                                    let ctx = CheckContext {
+                                        timeout_ms,
+                                        proxy_client: Some(client),
+                                    };
+                                    if a_st.check(&mut node, &ctx).await {
+                                        node.result.score = compute_score(&node.result);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                Err(_) => false,
+                            };
+                            (node, ok)
+                        }
+                    })
+                    .buffer_unordered(128)
+                    .collect()
+                    .await;
+                if let Ok(eng) = Arc::try_unwrap(eng) {
+                    eng.shutdown().await;
+                }
+                let (rescued, _): (Vec<CheckedNode>, Vec<CheckedNode>) = {
+                    let (p, f): (Vec<_>, Vec<_>) = stage2.into_iter().partition(|(_, ok)| *ok);
+                    (
+                        p.into_iter().map(|(n, _)| n).collect(),
+                        f.into_iter().map(|(n, _)| n).collect(),
+                    )
+                };
+                stats.retry_rescued = rescued.len();
+                passed.extend(rescued);
+            }
+        }
+
+        // --- 第 3 道（R1）：mihomo 双内核复验 ---
+        if self.config.dual_kernel_reverify && !passed.is_empty() {
+            match MihomoBatchEngine::spawn_checked(&self.config.mihomo_bin, &passed).await {
+                Ok(engine) => {
+                    let engine = Arc::new(engine);
+                    let stage3: Vec<(CheckedNode, bool)> = stream::iter(passed.into_iter().enumerate())
+                        .map(|(idx, mut node)| {
+                            let eng = Arc::clone(&engine);
+                            let a_st = Arc::clone(alive_stage);
+                            async move {
+                                let ok = match eng.build_client(idx, timeout_ms + 1000) {
+                                    Ok(client) => {
+                                        let ctx = CheckContext {
+                                            timeout_ms,
+                                            proxy_client: Some(client),
+                                        };
+                                        if a_st.check(&mut node, &ctx).await {
+                                            node.result.score = compute_score(&node.result);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    Err(_) => false,
+                                };
+                                (node, ok)
+                            }
+                        })
+                        .buffer_unordered(128)
+                        .collect()
+                        .await;
+                    if let Ok(eng) = Arc::try_unwrap(engine) {
+                        eng.shutdown().await;
+                    }
+                    let (survivors, dropped): (Vec<CheckedNode>, Vec<CheckedNode>) = {
+                        let (p, f): (Vec<_>, Vec<_>) = stage3.into_iter().partition(|(_, ok)| *ok);
+                        (
+                            p.into_iter().map(|(n, _)| n).collect(),
+                            f.into_iter().map(|(n, _)| n).collect(),
+                        )
+                    };
+                    stats.dual_kernel_used = true;
+                    stats.dual_kernel_after = Some(survivors.len());
+                    if !dropped.is_empty() {
+                        warn!(
+                            before = survivors.len() + dropped.len(),
+                            after = survivors.len(),
+                            "R1: dual-kernel final re-verify dropped sing-box-only nodes"
+                        );
+                    }
+                    passed = survivors;
+                }
+                Err(e) => {
+                    warn!(
+                        error = %e,
+                        bin = %self.config.mihomo_bin,
+                        "R1: mihomo unavailable; dual-kernel re-verify skipped (graceful degrade)"
+                    );
+                }
+            }
+        }
+
+        (passed, stats)
     }
 
     #[allow(clippy::too_many_arguments)]

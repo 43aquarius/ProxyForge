@@ -39,6 +39,12 @@ pub struct RunReport {
     pub final_verify_before: usize,
     pub final_verify_after: usize,
     pub final_verify_rate: f64,
+    /// R3: 终验首道失败后延迟复测救回的节点数
+    pub retry_rescued: usize,
+    /// R1: 是否实际执行了 mihomo 双内核终验（二进制缺失时为 false 并优雅降级）
+    pub dual_kernel_used: bool,
+    /// R1: mihomo 复验后幸存节点数（未执行时为 None）
+    pub dual_kernel_after: Option<usize>,
     pub speed_fallback_used: bool,
     pub by_protocol: BTreeMap<String, usize>,
     pub published_files: Vec<String>,
@@ -179,6 +185,23 @@ impl Engine {
             }
         }
 
+        // R2: 从账本回填历史通过轮数，供稳定核分层分组与命名模板 {{ runs }} 使用
+        if let Some(store) = &self.store {
+            let fps: Vec<pf_core::NodeFingerprint> =
+                checked_nodes.iter().map(|n| n.node.fingerprint).collect();
+            match store.success_runs_map(&fps).await {
+                Ok(map) => {
+                    for n in &mut checked_nodes {
+                        let key = hex::encode(n.node.fingerprint);
+                        if let Some(runs) = map.get(&key) {
+                            n.result.success_runs = Some(*runs);
+                        }
+                    }
+                }
+                Err(e) => warn!(error = %e, "failed to load success_runs for stable-core tiers"),
+            }
+        }
+
         let publishers = build_publishers(&self.config.publishers);
         let mut published_files = Vec::new();
 
@@ -245,6 +268,9 @@ impl Engine {
             final_verify_before: stats.final_verify_before,
             final_verify_after: stats.final_verify_after,
             final_verify_rate,
+            retry_rescued: stats.retry_rescued,
+            dual_kernel_used: stats.dual_kernel_used,
+            dual_kernel_after: stats.dual_kernel_after,
             speed_fallback_used: stats.speed_fallback_used,
             by_protocol: stats.by_protocol,
             published_files,
@@ -303,17 +329,20 @@ impl Engine {
         let schedule = Schedule::from_str(&expr)
             .map_err(|e| CoreError::Config(format!("invalid cron expression '{expr}': {e}")))?;
 
-        let handle = tokio::spawn(async move {
-            for next_tick in schedule.upcoming(Utc) {
-                let wait_ms = (next_tick - Utc::now()).num_milliseconds().max(0) as u64;
-                info!(next_run = %next_tick, "scheduled next ProxyForge run");
-                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
-                if let Err(e) = self.run_once().await {
-                    error!(error = %e, "scheduled run failed");
-                }
-            }
-        });
+        let handle = tokio::spawn(cron_loop(Arc::clone(&self), schedule));
         Ok(Some(handle))
+    }
+}
+
+/// 独立命名 async fn 承载 Cron 循环（避免闭包 HRTB Send 推断限制）
+async fn cron_loop(engine: Arc<Engine>, schedule: Schedule) {
+    for next_tick in schedule.upcoming(Utc) {
+        let wait_ms = (next_tick - Utc::now()).num_milliseconds().max(0) as u64;
+        info!(next_run = %next_tick, "scheduled next ProxyForge run");
+        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+        if let Err(e) = engine.run_once().await {
+            error!(error = %e, "scheduled run failed");
+        }
     }
 }
 

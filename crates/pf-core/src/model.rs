@@ -142,6 +142,9 @@ pub struct CheckResult {
     pub unlocks: UnlockFlags,
     pub score: f32,
     pub checked_at: Option<DateTime<Utc>>,
+    /// R2: 历史累计验证通过轮数（来自 SQLite 账本，用于稳定核分层发布）
+    #[serde(default)]
+    pub success_runs: Option<i64>,
 }
 
 /// 流水线与转换阶段流转的完整节点对象
