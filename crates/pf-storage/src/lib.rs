@@ -141,7 +141,7 @@ impl NodeStore {
         let rows = sqlx::query(
             r#"
             SELECT node_json, tcp_latency_ms, http_latency_ms, download_mbps,
-                   exit_ip, country_code, asn, ip_type, unlock_bits, ema_score, last_checked_at
+                   exit_ip, country_code, asn, ip_type, unlock_bits, ema_score, last_checked_at, success_runs
             FROM nodes
             WHERE fail_count < 3
             ORDER BY success_runs DESC, ema_score DESC, http_latency_ms ASC
@@ -184,6 +184,7 @@ impl NodeStore {
                 unlocks: UnlockFlags::from_bits_truncate(unlock_bits as u64),
                 score: row.get::<f64, _>("ema_score") as f32,
                 checked_at,
+                success_runs: row.get::<Option<i64>, _>("success_runs"),
             };
 
             out.push(CheckedNode {
@@ -193,6 +194,35 @@ impl NodeStore {
             });
         }
 
+        Ok(out)
+    }
+
+    /// R2: 批量查询节点历史通过轮数（fingerprint hex -> success_runs），供稳定核分层发布使用
+    pub async fn success_runs_map(&self, fingerprints: &[pf_core::NodeFingerprint]) -> CoreResult<std::collections::HashMap<String, i64>> {
+        use std::collections::HashMap;
+        let mut out = HashMap::new();
+        for chunk in fingerprints.chunks(400) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT fingerprint, success_runs FROM nodes WHERE fingerprint IN ({placeholders})"
+            );
+            let mut q = sqlx::query(&sql);
+            for fp in chunk {
+                q = q.bind(hex::encode(fp));
+            }
+            let rows = q
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+            for row in rows {
+                let fp: String = row.get("fingerprint");
+                let runs: i64 = row.get("success_runs");
+                out.insert(fp, runs);
+            }
+        }
         Ok(out)
     }
 

@@ -6,7 +6,7 @@ pub mod stage_speed;
 pub mod stage_tcp;
 pub mod stage_unlock;
 
-pub use engine::SingBoxBatchEngine;
+pub use engine::{MihomoBatchEngine, SingBoxBatchEngine};
 pub use pipeline::{CheckPipeline, PipelineProgress, PipelineStats};
 pub use scoring::compute_score;
 pub use stage_alive::AliveCheckStage;

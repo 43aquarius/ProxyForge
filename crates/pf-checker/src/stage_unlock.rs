@@ -314,6 +314,34 @@ impl UnlockAndGeoStage {
             }
         }
     }
+    /// R7: 用节点 server 地址兜底补国别——先尝试直接解析为 IP，失败则对域名做 DNS 解析取首个地址
+    async fn fill_from_server_fallback(&self, node: &mut CheckedNode) {
+        let server = node.node.server.trim().to_string();
+        if server.is_empty() {
+            return;
+        }
+        let port = node.node.port;
+        let ip = if let Ok(ip) = server.parse::<IpAddr>() {
+            Some(ip)
+        } else {
+            tokio::net::lookup_host((server.as_str(), port))
+                .await
+                .ok()
+                .and_then(|mut addrs| addrs.next())
+                .map(|sa| sa.ip())
+        };
+        let Some(ip) = ip else {
+            return;
+        };
+        self.fill_from_local_mmdb(node, &ip.to_string());
+        if node.result.country_code.is_some() {
+            debug!(
+                server = %server,
+                country = ?node.result.country_code,
+                "R7: country filled from server address fallback"
+            );
+        }
+    }
 }
 
 #[async_trait]
@@ -340,6 +368,12 @@ impl CheckStage for UnlockAndGeoStage {
         node.result.country_code = geo_node.result.country_code;
         node.result.asn = geo_node.result.asn;
         node.result.ip_type = geo_node.result.ip_type;
+
+        // R7: 出口 IP 三路查询全败且国别仍未知时，用节点 server 地址（IP 或解析域名）
+        // 兜底补国别，消灭 🌐UN 残留（注意：此情形标注的是入口而非出口国别）
+        if node.result.country_code.is_none() {
+            self.fill_from_server_fallback(node).await;
+        }
 
         let mut flags = UnlockFlags::empty();
         for (flag, ok) in probe_results {

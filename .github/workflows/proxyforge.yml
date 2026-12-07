@@ -27,6 +27,13 @@ jobs:
           sudo mv /tmp/sing-box-*/sing-box /usr/local/bin/sing-box
           sing-box version
 
+      - name: Install mihomo sidecar (v0.4.0 dual-kernel re-verify)
+        run: |
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-linux-amd64-v1.19.13.gz" | gunzip > /tmp/mihomo
+          sudo mv /tmp/mihomo /usr/local/bin/mihomo
+          sudo chmod +x /usr/local/bin/mihomo
+          mihomo -v
+
       - name: Build ProxyForge CLI
         run: cargo build --release --bin pf
 
