@@ -109,7 +109,8 @@ jobs:
           $tmp = $env:RUNNER_TEMP
           curl.exe -fsSL -o "$tmp\mh.zip" "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-windows-amd64-v1.19.13.zip"
           Expand-Archive -Path "$tmp\mh.zip" -DestinationPath "$tmp\mhx" -Force
-          Copy-Item (Get-ChildItem -Recurse "$tmp\mhx" -Filter "mihomo.exe" | Select-Object -First 1).FullName "proxyforge-windows-x86_64\"
+          # 注意：zip 内是 mihomo-windows-amd64.exe，需统一重命名为 mihomo.exe
+          Copy-Item (Get-ChildItem -Recurse "$tmp\mhx" -Filter "*.exe" | Select-Object -First 1).FullName "proxyforge-windows-x86_64\mihomo.exe"
 
       - name: Win-write bat helpers and compress
         if: runner.os == 'Windows'
