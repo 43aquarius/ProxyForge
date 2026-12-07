@@ -64,20 +64,20 @@ jobs:
           cp README.md "$DIR/"
           # U1 双击即用：不预置 config.toml，首次运行自动生成
           cat > "$DIR/使用说明.txt" <<'TXT'
-# 双击即用（推荐）
-# 1. 直接双击 proxyforge（或终端无参数运行）
-#    首次运行自动生成 config.toml 并启动 http://127.0.0.1:7210
-#    （浏览器自动打开控制台；无桌面环境用: ./proxyforge serve --no-open）
-# 2. 控制台内点「立即执行全链路检测」，等 2 分钟出节点
-# 3. 每行节点「分享」= 链接+二维码+一键导入；「订阅二维码」扫码即用
-#
-# 常用命令：
-#   ./proxyforge            # 双击即用（serve + 自动开浏览器）
-#   ./proxyforge run        # 一次性全链路（CI/cron）
-#   ./proxyforge deploy     # 探测本机代理软件并打印导入计划
-#   ./proxyforge deploy --apply  # 自动写入配置/热重载/深链导入
-#   ./proxyforge ingest ./xxx.yaml   # 吸收外部订阅
-TXT
+          # 双击即用（推荐）
+          # 1. 直接双击 proxyforge（或终端无参数运行）
+          #    首次运行自动生成 config.toml 并启动 http://127.0.0.1:7210
+          #    （浏览器自动打开控制台；无桌面环境用: ./proxyforge serve --no-open）
+          # 2. 控制台内点「立即执行全链路检测」，等 2 分钟出节点
+          # 3. 每行节点「分享」= 链接+二维码+一键导入；「订阅二维码」扫码即用
+          #
+          # 常用命令：
+          #   ./proxyforge            # 双击即用（serve + 自动开浏览器）
+          #   ./proxyforge run        # 一次性全链路（CI/cron）
+          #   ./proxyforge deploy     # 探测本机代理软件并打印导入计划
+          #   ./proxyforge deploy --apply  # 自动写入配置/热重载/深链导入
+          #   ./proxyforge ingest ./xxx.yaml   # 吸收外部订阅
+          TXT
 
           # v0.4.0 双内核：同时预置 sing-box 与 mihomo sidecar
           SB_ARCH="amd64"; MH_ARCH="amd64"
