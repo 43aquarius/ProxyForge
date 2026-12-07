@@ -12,3 +12,6 @@ minijinja = { workspace = true }
 chrono = { workspace = true }
 base64 = { workspace = true }
 percent-encoding = { workspace = true }
+
+[dev-dependencies]
+pf-parser = { workspace = true }

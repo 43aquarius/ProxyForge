@@ -301,7 +301,7 @@ impl Default for ServerConfig {
 }
 
 fn default_bind() -> String {
-    "127.0.0.1:8080".to_string()
+    "127.0.0.1:7210".to_string()
 }
 fn default_http_method() -> String {
     "POST".to_string()

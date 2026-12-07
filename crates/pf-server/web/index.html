@@ -20,6 +20,7 @@
     .subs, .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
     .pill { background: #334155; color: var(--text); padding: 6px 12px; border-radius: 999px; font-size: 0.83rem; text-decoration: none; cursor: pointer; border: none; }
     .pill:hover { background: #475569; }
+    .pill-qr { background: #0ea5e933; color: var(--accent); }
     select, input[type="text"], input[type="password"] { padding: 6px 10px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; font-size: 0.85rem; }
     table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 12px; overflow: hidden; }
     th, td { padding: 9px 11px; text-align: left; border-bottom: 1px solid #334155; font-size: 0.85rem; }
@@ -30,6 +31,27 @@
     .tag-res { background: #22c55e33; color: #4ade80; }
     .tag-dc { background: #64748b44; color: #cbd5e1; }
     #progress-bar { margin-bottom: 12px; color: var(--ok); font-size: 0.88rem; min-height: 20px; }
+    .act { background: #22c55e22; color: #4ade80; border: none; padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 0.78rem; font-weight: 600; }
+    .act:hover { background: #22c55e44; }
+    .act-copy { background: #38bdf822; color: var(--accent); }
+
+    /* 分享/二维码 弹窗 */
+    #modal-mask { display: none; position: fixed; inset: 0; background: #0f172acc; z-index: 50; align-items: center; justify-content: center; padding: 20px; }
+    #modal-mask.show { display: flex; }
+    .modal { background: var(--card); border-radius: 16px; padding: 22px 22px 28px; max-width: 560px; width: 100%; max-height: 90vh; overflow-y: auto; }
+    .modal h3 { font-size: 1.05rem; margin-bottom: 4px; word-break: break-all; }
+    .modal .sub { color: var(--muted); font-size: 0.8rem; margin-bottom: 14px; }
+    .uri-box { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; font-size: 0.78rem; word-break: break-all; color: #a5f3fc; font-family: ui-monospace, monospace; max-height: 110px; overflow-y: auto; margin-bottom: 12px; }
+    .qr-wrap { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 14px; }
+    .qr-wrap img { background: #fff; border-radius: 10px; padding: 8px; width: 200px; height: 200px; }
+    .qr-side { flex: 1; min-width: 200px; }
+    .deep-list { display: flex; flex-direction: column; gap: 7px; }
+    .deep { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 8px 12px; font-size: 0.82rem; cursor: pointer; text-decoration: none; color: var(--text); }
+    .deep:hover { border-color: var(--accent); }
+    .deep .arr { color: var(--accent); }
+    .deep small { color: var(--muted); display: block; font-size: 0.72rem; }
+    .modal .row-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .hint { color: var(--muted); font-size: 0.75rem; line-height: 1.6; margin-top: 10px; }
   </style>
 </head>
 <body>
@@ -58,6 +80,8 @@
       <button class="pill" onclick="copySub('singbox')">复制 Sing-box 订阅</button>
       <a class="pill" id="link-base64" href="/sub/base64" target="_blank">打开 Base64 订阅</a>
       <button class="pill" onclick="copySub('base64')">复制 Base64 订阅</button>
+      <button class="pill pill-qr" onclick="openSubQr()">订阅二维码 / 一键导入</button>
+      <button class="pill" onclick="copyAllNodeLinks()">复制全部 v2ray 链接</button>
       <a class="pill" href="/metrics" target="_blank">Prometheus Metrics</a>
     </div>
 
@@ -101,14 +125,34 @@
           <th>IP 类型</th>
           <th>流媒体 / AI 解锁</th>
           <th>综合评分</th>
+          <th>操作</th>
         </tr>
       </thead>
       <tbody id="node-rows"></tbody>
     </table>
   </div>
 
+  <!-- 分享弹窗（单节点 / 订阅 二合一） -->
+  <div id="modal-mask" onclick="if(event.target===this)closeModal()">
+    <div class="modal">
+      <h3 id="m-title">分享</h3>
+      <div class="sub" id="m-sub"></div>
+      <div class="row-actions" id="m-actions"></div>
+      <div class="uri-box" id="m-uri"></div>
+      <div class="qr-wrap">
+        <img id="m-qr-img" alt="二维码加载中..." />
+        <div class="qr-side deep-list" id="m-deep"></div>
+      </div>
+      <div class="hint" id="m-hint"></div>
+      <div style="text-align:right;margin-top:10px;">
+        <button class="pill" onclick="closeModal()">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     let allNodes = [];
+    let shareLinks = [];
 
     function ccToFlag(cc) {
       if (!cc || cc.length !== 2 || cc === 'UN') return '🌐';
@@ -124,10 +168,13 @@
         .map(([, label, cls]) => `<span class="badge ${cls}">${label}</span>`).join('') || '<span style="color:#64748b">-</span>';
     }
 
-    function subUrl(fmt) {
+    function tokenQ() {
       const token = document.getElementById('token').value.trim();
-      const q = token ? `?token=${encodeURIComponent(token)}` : '';
-      return `${location.origin}/sub/${fmt}${q}`;
+      return token ? `?token=${encodeURIComponent(token)}` : '';
+    }
+
+    function subUrl(fmt) {
+      return `${location.origin}/sub/${fmt}${tokenQ()}`;
     }
 
     function updateSubLinks() {
@@ -136,14 +183,31 @@
       document.getElementById('link-base64').href = subUrl('base64');
     }
 
-    async function copySub(fmt) {
-      const url = subUrl(fmt);
+    function qrUrl(text, scale) {
+      const token = document.getElementById('token').value.trim();
+      const q = new URLSearchParams({ text });
+      if (token) q.set('token', token);
+      if (scale) q.set('scale', String(scale));
+      return `/api/qr?${q.toString()}`;
+    }
+
+    async function copyText(text, doneMsg) {
       try {
-        await navigator.clipboard.writeText(url);
-        document.getElementById('progress-bar').textContent = `已复制订阅链接：${url}`;
+        await navigator.clipboard.writeText(text);
+        document.getElementById('progress-bar').textContent = doneMsg;
       } catch {
-        prompt('请复制以下订阅链接：', url);
+        prompt('请复制以下内容：', text);
       }
+    }
+
+    async function copySub(fmt) {
+      await copyText(subUrl(fmt), `已复制订阅链接：${subUrl(fmt)}`);
+    }
+
+    function copyAllNodeLinks() {
+      const uris = shareLinks.filter(Boolean).join('\n');
+      if (!uris) { alert('暂无可分享节点，请先执行全链路检测'); return; }
+      copyText(uris, `已复制 ${shareLinks.filter(Boolean).length} 条 v2ray 分享链接，可在 v2rayN 中「从剪贴板导入批量URL」`);
     }
 
     function renderTable() {
@@ -152,7 +216,8 @@
       const pf = document.getElementById('f-proto').value;
       const uf = parseInt(document.getElementById('f-unlock').value || '0', 10);
 
-      const filtered = allNodes.filter(item => {
+      const withIdx = allNodes.map((item, idx) => ({ item, idx }));
+      const filtered = withIdx.filter(({ item }) => {
         const cc = (item.result.country_code || 'UN').toLowerCase();
         const name = (item.node.name || '').toLowerCase();
         const ip = (item.result.exit_ip || '').toLowerCase();
@@ -164,7 +229,7 @@
       });
 
       const tbody = document.getElementById('node-rows');
-      tbody.innerHTML = filtered.slice(0, 150).map(item => {
+      tbody.innerHTML = filtered.slice(0, 150).map(({ item, idx }) => {
         const cc = item.result.country_code || 'UN';
         const ipCls = (item.result.ip_type === 'residential' || item.result.ip_type === 'isp') ? 'tag-res' : 'tag-dc';
         const lat = item.result.http_latency_ms ?? item.result.tcp_latency_ms ?? '-';
@@ -178,17 +243,102 @@
             <td><span class="badge ${ipCls}">${item.result.ip_type}</span></td>
             <td>${unlockBadges(item.result.unlocks || 0)}</td>
             <td><strong>${item.result.score.toFixed(1)}</strong></td>
+            <td>
+              <button class="act" onclick="openNodeShare(${idx})">分享</button>
+              <button class="act act-copy" onclick="copyNodeLink(${idx})">复制链接</button>
+            </td>
           </tr>
         `;
       }).join('');
     }
 
+    /* ---------- 弹窗 ---------- */
+
+    function closeModal() { document.getElementById('modal-mask').classList.remove('show'); }
+
+    function bindQr(text) {
+      document.getElementById('m-qr-img').src = qrUrl(text, 8);
+    }
+
+    // 一键导入深链清单（订阅 URL 级）
+    function deepLinksForSub() {
+      const base64Sub = subUrl('base64');
+      const clashSub = subUrl('clash');
+      const singboxSub = subUrl('singbox');
+      const enc = encodeURIComponent;
+      return [
+        { name: 'v2rayNG (Android)', desc: '自动添加订阅分组', url: `v2rayng://install-sub?url=${enc(base64Sub)}&name=ProxyForge` },
+        { name: 'Clash Verge / Clash Meta (桌面 & Android)', desc: 'clash:// 一键导入配置', url: `clash://install-config?url=${enc(clashSub)}&name=ProxyForge` },
+        { name: 'sing-box (SFI / SFM)', desc: '远程配置一键导入', url: `sing-box://import-remote-profile?url=${enc(singboxSub)}` },
+        { name: 'Hiddify', desc: '订阅一键导入', url: `hiddify://install-config?url=${enc(clashSub)}&name=ProxyForge` },
+        { name: 'Shadowrocket (iOS)', desc: 'sub:// 一键添加', url: `sub://${btoa(clashSub)}` }
+      ];
+    }
+
+    function renderDeepLinks(links) {
+      document.getElementById('m-deep').innerHTML = links.map(l => `
+        <a class="deep" href="${l.url}" onclick="return clickDeep(this,event)">
+          <span>${l.name}<small>${l.desc}</small></span>
+          <span class="arr">→ 一键导入</span>
+        </a>
+      `).join('');
+    }
+
+    function clickDeep(el, ev) {
+      // 桌面浏览器没有注册该 scheme 时静默失败，这里不阻断默认跳转
+      return true;
+    }
+
+    function openSubQr() {
+      document.getElementById('m-title').textContent = '订阅二维码 / 一键导入';
+      document.getElementById('m-sub').textContent = '手机等代理软件直接扫码或点击导入（跨设备访问请把 127.0.0.1 换成本机局域网 IP）';
+      const base64Sub = subUrl('base64');
+      document.getElementById('m-actions').innerHTML = `
+        <button class="act act-copy" onclick="copyText(subUrl('base64'),'已复制 Base64 订阅链接')">复制 Base64 订阅 (v2ray 系)</button>
+        <button class="act act-copy" onclick="copyText(subUrl('clash'),'已复制 Clash 订阅链接')">复制 Clash 订阅</button>
+      `;
+      document.getElementById('m-uri').textContent = base64Sub;
+      bindQr(base64Sub);
+      renderDeepLinks(deepLinksForSub());
+      document.getElementById('m-hint').innerHTML =
+        'v2rayN/v2rayNG「订阅分组 → URL」粘贴 Base64 订阅即可自动更新；<br>桌面端 Clash Verge 也可点击上方 clash:// 链接直接导入。';
+      document.getElementById('modal-mask').classList.add('show');
+    }
+
+    function openNodeShare(idx) {
+      const uri = shareLinks[idx];
+      const node = allNodes[idx];
+      if (!uri) { alert('该节点协议暂不支持生成分享链接'); return; }
+      const cc = node.result.country_code || 'UN';
+      document.getElementById('m-title').textContent = `${ccToFlag(cc)} ${node.node.name}`;
+      document.getElementById('m-sub').textContent =
+        `${node.node.protocol.type.toUpperCase()} · ${node.result.exit_ip || '未知出口'} · ${node.result.score.toFixed(1)} 分`;
+      document.getElementById('m-actions').innerHTML = `
+        <button class="act act-copy" onclick="copyNodeLink(${idx})">复制分享链接</button>
+      `;
+      document.getElementById('m-uri').textContent = uri;
+      bindQr(uri);
+      // 单节点：扫码导入即用；深链区展示全部节点订阅入口
+      renderDeepLinks(deepLinksForSub());
+      document.getElementById('m-hint').innerHTML =
+        'v2rayNG / Clash / Shadowrocket 端内「扫二维码」扫描左侧二维码即可导入该节点；<br>右侧按钮为整库订阅一键导入入口。';
+      document.getElementById('modal-mask').classList.add('show');
+    }
+
+    function copyNodeLink(idx) {
+      const uri = shareLinks[idx];
+      if (!uri) { alert('该节点协议暂不支持生成分享链接'); return; }
+      copyText(uri, '已复制节点分享链接，可在代理软件中「从剪贴板导入」');
+    }
+
     async function refresh() {
-      const [stats, nodes] = await Promise.all([
+      const [stats, nodes, links] = await Promise.all([
         fetch('/api/stats').then(r => r.json()),
-        fetch('/api/nodes').then(r => r.json())
+        fetch('/api/nodes').then(r => r.json()),
+        fetch('/api/share-links').then(r => r.json())
       ]);
       allNodes = nodes;
+      shareLinks = links;
       document.getElementById('stat-nodes').textContent = stats.node_count;
       document.getElementById('stat-res').textContent = nodes.filter(n => n.result.ip_type === 'residential' || n.result.ip_type === 'isp').length;
       document.getElementById('stat-ai').textContent = nodes.filter(n => ((n.result.unlocks || 0) & (16 | 32 | 64)) !== 0).length;

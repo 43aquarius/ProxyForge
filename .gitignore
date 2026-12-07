@@ -7,3 +7,5 @@ config.toml
 *.db-wal
 *.exe
 sing-box
+my-links.json
+orig-links.json

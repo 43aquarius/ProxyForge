@@ -1395,7 +1395,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pf-checker"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1413,15 +1413,20 @@ dependencies = [
 
 [[package]]
 name = "pf-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
+ "percent-encoding",
  "pf-core",
  "pf-engine",
  "pf-server",
  "pf-storage",
+ "reqwest",
+ "serde",
  "serde_json",
+ "serde_yaml",
  "tokio",
  "toml",
  "tracing",
@@ -1430,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "pf-collector"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1446,13 +1451,14 @@ dependencies = [
 
 [[package]]
 name = "pf-converter"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "minijinja",
  "percent-encoding",
  "pf-core",
+ "pf-parser",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -1460,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "pf-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "bitflags",
@@ -1475,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "pf-engine"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "cron",
@@ -1499,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "pf-parser"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1515,7 +1521,7 @@ dependencies = [
 
 [[package]]
 name = "pf-publisher"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "pf-core",
@@ -1527,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "pf-server"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1537,6 +1543,7 @@ dependencies = [
  "pf-core",
  "pf-engine",
  "pf-storage",
+ "qrcode",
  "rust-embed",
  "serde",
  "serde_json",
@@ -1547,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "pf-storage"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "futures",
@@ -1625,6 +1632,12 @@ checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quinn"
