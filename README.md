@@ -41,9 +41,19 @@
 ./target/release/proxyforge -c config.toml library --sweep
 ```
 
+## v0.6.0 新增（双击即用 / 分享二维码 / 一键导入）
+
+- **U1 双击即用**：直接双击（无子命令）即可启动——`config.toml` 缺失时自动生成默认配置、启动常驻服务（订阅分发 + Cron）并自动打开浏览器控制台；默认端口改为 **7210**（`http://127.0.0.1:7210`）。无头环境用 `proxyforge serve --no-open` 禁用自动打开；内核二进制（sing-box / mihomo）自动回退到可执行文件同目录查找。
+- **U2 分享链接与二维码**：Web 控制台每个节点一键生成 v2rayN / v2rayNG / Clash / NekoBox 通用分享链接（`vmess/vless/ss/trojan/hysteria2/tuic` 反向编码，与解析器构成 roundtrip 闭环）+ 节点二维码（`/api/qr`，SVG）；订阅中心一键出码与深链导入：v2rayNG `v2rayng://`、Clash Verge `clash://`、sing-box `sing-box://`、Hiddify `hiddify://`、Shadowrocket `sub://`；「复制全部 v2ray 链接」一键批量导入剪贴板。
+- **U3 一键导入本机代理软件（`proxyforge deploy`）**：进程扫描（mihomo / clash / clash-verge / FlClash / sing-box / Hiddify / v2rayN / v2ray / xray / NekoRay 等）+ 已知配置路径探测 + Clash external-controller 探测；`--apply` 自动执行：clash 系内核备份并写入配置 → controller `PUT /configs` 热重载（无需重启），sing-box 内核备份写入 + SIGHUP，GUI 客户端发送深链一键导入，v2ray 系给出就绪订阅 URL。默认仅探测打印计划（DRY-RUN）。
+
 ## 快速开始
 
 ```bash
+# 0. 什么都不配：直接双击（或无子命令运行）——自动生成默认配置 + 启动服务 + 打开控制台
+#    控制台地址: http://127.0.0.1:7210
+./proxyforge
+
 # 1. 编译发布版
 cargo build --release --bin proxyforge
 
@@ -53,7 +63,7 @@ cp config.example.toml config.toml
 # 3. 校验配置
 ./target/release/proxyforge -c config.toml validate
 
-# 4. 启动常驻服务（Web 控制台 http://127.0.0.1:8080 + 订阅分发 + Cron）
+# 4. 启动常驻服务（Web 控制台 http://127.0.0.1:7210 + 订阅分发 + Cron；--no-open 不自动开浏览器）
 ./target/release/proxyforge -c config.toml serve --run-on-start
 
 # 或一次性运行（适配 GitHub Actions / Cron）
@@ -64,6 +74,10 @@ cp config.example.toml config.toml
 
 # 渲染跨次合并军火库（--sweep 渲染前 TCP 剔死）
 ./target/release/proxyforge -c config.toml library --sweep
+
+# 探测本机代理软件并自动导入（先 DRY-RUN 看计划，再加 --apply 执行）
+./target/release/proxyforge -c config.toml deploy
+./target/release/proxyforge -c config.toml deploy --apply
 ```
 
 ## 目录结构
@@ -72,9 +86,9 @@ cp config.example.toml config.toml
 - `crates/pf-parser`：多格式解析器与 `blake3` 指纹去重
 - `crates/pf-collector`：多镜像竞速、内置高产池、GitHub 自动发现、TG 与网页采集
 - `crates/pf-checker`：L1–L4 检测流水线、`sing-box` 与 `mihomo` 双内核桥接及发布前终验
-- `crates/pf-converter`：Clash / Sing-box / Base64 转换器与国旗/解锁重命名
+- `crates/pf-converter`：Clash / Sing-box / Base64 转换器、国旗/解锁重命名与分享链接生成（vmess/vless/ss/trojan/hy2/tuic）
 - `crates/pf-publisher`：本地文件、GitHub Gist、WebDAV 与通用 HTTP Webhook 发布器
 - `crates/pf-storage`：SQLite 持久化、EMA 历史评分与历史存活池复用
 - `crates/pf-engine`：全链路编排、Cron 定时调度、外部输入吸收（ingest 三检法）、跨次军火库渲染、防并发锁与战报落盘
-- `crates/pf-server`：Axum 订阅服务、WebSocket 进度流与内嵌 Web 控制台
-- `crates/pf-cli`：`proxyforge` 命令行入口
+- `crates/pf-server`：Axum 订阅服务、WebSocket 进度流、内嵌 Web 控制台（分享二维码 + 一键导入深链）与二维码端点
+- `crates/pf-cli`：`proxyforge` 命令行入口与 `deploy` 本机代理软件探测导入

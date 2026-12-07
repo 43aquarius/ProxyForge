@@ -34,7 +34,8 @@ enable_unlock = true
 enable_speed = true
 # 默认 0.5 Mbps 门槛，过滤 0.0Mbps 无效/极慢节点
 min_speed_mbps = 0.5
-singbox_bin = "sing-box.exe"
+# 内核找不到时自动回退可执行文件同目录（Windows: sing-box.exe / mihomo.exe）
+singbox_bin = "sing-box"
 # 缺失或超过 7 天时自动通过竞速镜像更新至 ./data/
 geoip_db_path = "./data/GeoLite2-Country.mmdb"
 asn_db_path = "./data/GeoLite2-ASN.mmdb"
@@ -89,8 +90,10 @@ dir = "./dist"
 # content_type = "text/yaml; charset=utf-8"
 
 [server]
-# N5: 默认仅监听本机回环地址；若改为 0.0.0.0:8080 对外提供服务，必须设置 auth_token 否则拒绝启动
-bind = "127.0.0.1:8080"
+# U1: 默认端口 7210；config.toml 缺失时直接双击 proxyforge 即可——自动生成默认配置、
+# 启动常驻服务并自动打开浏览器控制台（等效 `proxyforge serve`，加 --no-open 禁用自动打开）
+# N5: 默认仅监听本机回环地址；若改为 0.0.0.0:7210 对外提供服务，必须设置 auth_token 否则拒绝启动
+bind = "127.0.0.1:7210"
 # auth_token = "change-me-in-production"
 cron = "0 0 */4 * * *"
 db_path = "sqlite://./data/proxyforge.db?mode=rwc"

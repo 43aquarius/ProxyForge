@@ -4,6 +4,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use pf_converter::share::share_uris;
 use pf_converter::{Base64Converter, ClashConverter, SingBoxConverter};
 use pf_core::config::OutputProfile;
 use pf_core::{CheckedNode, Converter, CoreError, CoreResult};
@@ -36,6 +37,14 @@ struct SubQuery {
     limit: Option<usize>,
 }
 
+/// U2: /api/qr 查询参数（text 必填；scale 控制二维码尺寸；token 同订阅鉴权）
+#[derive(Deserialize)]
+struct QrQuery {
+    text: String,
+    scale: Option<usize>,
+    token: Option<String>,
+}
+
 #[derive(Serialize)]
 struct StatsResponse {
     node_count: usize,
@@ -48,8 +57,10 @@ struct StatsResponse {
     last_sub_fetch: Option<String>,
 }
 
-/// 启动 Axum HTTP 订阅分发服务、WebSocket 实时进度流与内嵌 Web 控制台
-pub async fn serve(engine: Arc<Engine>, run_on_start: bool) -> CoreResult<()> {
+/// 启动 Axum HTTP 订阅分发服务、WebSocket 实时进度流与内嵌 Web 控制台。
+/// U1: `open_browser` = 启动后自动用系统默认浏览器打开控制台（双击即用；
+/// `serve --no-open` 与无头环境优雅降级为告警并打印 URL）。
+pub async fn serve(engine: Arc<Engine>, run_on_start: bool, open_browser: bool) -> CoreResult<()> {
     let initial_nodes = match engine.store() {
         Some(store) => store.load_top_nodes(500).await.unwrap_or_default(),
         None => Vec::new(),
@@ -82,6 +93,8 @@ pub async fn serve(engine: Arc<Engine>, run_on_start: bool) -> CoreResult<()> {
         .route("/sub/:format", get(handle_subscription))
         .route("/api/stats", get(handle_stats))
         .route("/api/nodes", get(handle_nodes))
+        .route("/api/share-links", get(handle_share_links))
+        .route("/api/qr", get(handle_qr))
         .route("/api/history", get(handle_history))
         .route("/api/trigger", post(handle_trigger))
         .route("/ws/progress", get(handle_ws_progress))
@@ -112,10 +125,81 @@ pub async fn serve(engine: Arc<Engine>, run_on_start: bool) -> CoreResult<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!(address = %addr, "ProxyForge HTTP server listening");
 
+    // U1: 双击即用——服务就绪后自动打开浏览器控制台
+    if open_browser {
+        open_web_console(&engine.config().server.bind);
+    }
+
     axum::serve(listener, app)
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
     Ok(())
+}
+
+/// 用系统默认浏览器打开控制台；无桌面环境时仅告警并打印 URL。
+fn open_web_console(bind: &str) {
+    // 0.0.0.0 / :: 等通配地址对浏览器不可直接访问，换回环
+    let url = format!("http://{bind}/").replace("0.0.0.0:", "127.0.0.1:");
+    info!(console = %url, "opening web console in default browser (disable with --no-open)");
+    let launched = if cfg!(target_os = "windows") {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(&url).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(&url).spawn()
+    };
+    if let Err(e) = launched {
+        tracing::warn!(
+            error = %e,
+            "cannot open browser automatically (headless environment?); open {} manually",
+            url
+        );
+    }
+}
+
+/// U2: 与 /api/nodes 同序的 v2ray 系分享链接（vmess/vless/ss/trojan/hysteria2/tuic）
+async fn handle_share_links(State(state): State<AppState>) -> Response {
+    let nodes = state.latest_nodes.read().await;
+    let links: Vec<String> = share_uris(&nodes)
+        .into_iter()
+        .map(|l| l.unwrap_or_default())
+        .collect();
+    Json(links).into_response()
+}
+
+/// U2: 生成二维码 SVG（节点分享链接 / 订阅 URL 通用）
+async fn handle_qr(
+    State(state): State<AppState>,
+    Query(query): Query<QrQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !check_auth(&state.engine, &headers, query.token.as_deref()) {
+        return (StatusCode::UNAUTHORIZED, "Invalid or missing token").into_response();
+    }
+    if query.text.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "missing text parameter").into_response();
+    }
+    let code = match qrcode::QrCode::new(query.text.as_bytes()) {
+        Ok(c) => c,
+        Err(_) => {
+            return (StatusCode::BAD_REQUEST, "cannot encode text as QR code").into_response()
+        }
+    };
+    // 控制台深色主题适配：前景用卡片色，背景纯白（扫描对比度最佳）；
+    // scale 钳制在 4..32（过小扫不清，过大撑爆弹窗）
+    let scale = query.scale.unwrap_or(8).clamp(4, 32) as u32;
+    let mut render = code.render::<qrcode::render::svg::Color>();
+    render.min_dimensions(scale * 33, scale * 33);
+    render.dark_color(qrcode::render::svg::Color("#1e293b"));
+    render.light_color(qrcode::render::svg::Color("#ffffff"));
+    let svg = render.build();
+    (
+        [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+        svg,
+    )
+        .into_response()
 }
 
 fn check_auth(engine: &Engine, headers: &HeaderMap, query_token: Option<&str>) -> bool {
