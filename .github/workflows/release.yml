@@ -66,9 +66,11 @@ jobs:
           # v0.4.0 双内核：同时预置 sing-box 与 mihomo sidecar
           if [ "${{ matrix.platform }}" = "windows-x86_64" ]; then
             curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-windows-amd64.zip" -o /tmp/sb.zip
-            unzip -j -o /tmp/sb.zip "*/sing-box.exe" -d "$DIR/"
+            mkdir -p /tmp/sbx && tar -xf /tmp/sb.zip -C /tmp/sbx
+            find /tmp/sbx -name "sing-box.exe" -exec cp {} "$DIR/" \;
             curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-windows-amd64-v1.19.13.zip" -o /tmp/mh.zip
-            unzip -j -o /tmp/mh.zip "*/mihomo.exe" -d "$DIR/"
+            mkdir -p /tmp/mhx && tar -xf /tmp/mh.zip -C /tmp/mhx
+            find /tmp/mhx -name "mihomo.exe" -exec cp {} "$DIR/" \;
             printf '@echo off\r\nproxyforge.exe -c config.toml run\r\n' > "$DIR/run.bat"
             printf '@echo off\r\nproxyforge.exe -c config.toml serve --run-on-start\r\n' > "$DIR/serve.bat"
             powershell Compress-Archive -Path "$DIR" -DestinationPath "proxyforge-${{ matrix.platform }}.zip"
