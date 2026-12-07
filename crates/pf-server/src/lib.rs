@@ -163,6 +163,7 @@ async fn handle_subscription(
         filename: format!("sub.{format}"),
         rename_template: Some("{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms{% if unlocks %} | {{ unlocks }}{% endif %}".into()),
         max_nodes: query.limit,
+        focus_countries: None,
     };
 
     let (converter, content_type): (Box<dyn Converter>, &'static str) = match format.as_str() {

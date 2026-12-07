@@ -226,6 +226,275 @@ impl NodeStore {
         Ok(out)
     }
 
+    /// G3/G2: 吸收外部输入时使用——与 upsert_checked_nodes 相同的写入语义，
+    /// 但不给未参与本轮的库内节点 fail_count +1（外部吸收不应触发全库 strike）
+    pub async fn upsert_checked_nodes_no_strike(&self, nodes: &[CheckedNode]) -> CoreResult<usize> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+
+        let now = Utc::now().to_rfc3339();
+        for item in nodes {
+            let fp_hex = hex::encode(item.node.fingerprint);
+            let proto_json = serde_json::to_string(&item.node.protocol)
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+            let node_json = serde_json::to_string(&*item.node)
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+            let ip_type = format!("{:?}", item.result.ip_type).to_lowercase();
+
+            sqlx::query(
+                r#"
+                INSERT INTO nodes (
+                    fingerprint, name, source, server, port,
+                    protocol_json, node_json,
+                    tcp_latency_ms, http_latency_ms, download_mbps,
+                    exit_ip, country_code, asn, ip_type, unlock_bits,
+                    score, ema_score, success_runs, fail_count, first_seen_at, last_checked_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, 1, 0, ?17, ?17)
+                ON CONFLICT(fingerprint) DO UPDATE SET
+                    name = excluded.name,
+                    tcp_latency_ms = excluded.tcp_latency_ms,
+                    http_latency_ms = excluded.http_latency_ms,
+                    download_mbps = excluded.download_mbps,
+                    exit_ip = excluded.exit_ip,
+                    country_code = excluded.country_code,
+                    asn = excluded.asn,
+                    ip_type = excluded.ip_type,
+                    unlock_bits = excluded.unlock_bits,
+                    score = excluded.score,
+                    ema_score = ROUND(0.7 * excluded.score + 0.3 * nodes.ema_score, 2),
+                    success_runs = nodes.success_runs + 1,
+                    fail_count = 0,
+                    first_seen_at = COALESCE(nodes.first_seen_at, excluded.first_seen_at),
+                    last_checked_at = excluded.last_checked_at
+                "#,
+            )
+            .bind(&fp_hex)
+            .bind(&item.node.name)
+            .bind(&item.node.source)
+            .bind(&item.node.server)
+            .bind(item.node.port as i64)
+            .bind(&proto_json)
+            .bind(&node_json)
+            .bind(item.result.tcp_latency_ms.map(|v| v as i64))
+            .bind(item.result.http_latency_ms.map(|v| v as i64))
+            .bind(item.result.download_mbps.map(|v| v as f64))
+            .bind(&item.result.exit_ip)
+            .bind(&item.result.country_code)
+            .bind(item.result.asn.map(|v| v as i64))
+            .bind(&ip_type)
+            .bind(item.result.unlocks.bits() as i64)
+            .bind(item.result.score as f64)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(nodes.len())
+    }
+
+    /// G1: 加载军火库节点——宽容保留（grace_days 内验证通过）+ 稳定门槛 + strike 上限，
+    /// 专项国置顶排序（focus 国最前，其余按稳定轮数 / EMA / 延迟择优），对齐军火库会话 merged 库口径
+    pub async fn load_library_nodes(
+        &self,
+        grace_days: u32,
+        min_success_runs: i64,
+        max_fail_count: i64,
+        focus_countries: &[String],
+        limit: usize,
+    ) -> CoreResult<Vec<CheckedNode>> {
+        // 国别码仅允许字母（防注入），进 CASE 排序键
+        let focus: Vec<String> = focus_countries
+            .iter()
+            .map(|c| c.trim().to_uppercase())
+            .filter(|c| c.len() == 2 && c.chars().all(|ch| ch.is_ascii_alphabetic()))
+            .collect();
+        let focus_clause = if focus.is_empty() {
+            String::new()
+        } else {
+            let list = focus
+                .iter()
+                .map(|c| format!("'{c}'"))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("CASE WHEN UPPER(country_code) IN ({list}) THEN 0 ELSE 1 END, ")
+        };
+
+        let sql = format!(
+            r#"
+            SELECT node_json, tcp_latency_ms, http_latency_ms, download_mbps,
+                   exit_ip, country_code, asn, ip_type, unlock_bits, ema_score, last_checked_at, success_runs
+            FROM nodes
+            WHERE last_checked_at >= ?
+              AND success_runs >= ?
+              AND fail_count < ?
+            ORDER BY {focus_clause}success_runs DESC, ema_score DESC, http_latency_ms ASC
+            LIMIT ?
+            "#
+        );
+
+        let grace_cutoff = (Utc::now() - chrono::Duration::days(grace_days as i64)).to_rfc3339();
+        let rows = sqlx::query(&sql)
+            .bind(&grace_cutoff)
+            .bind(min_success_runs)
+            .bind(max_fail_count)
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let node_json: String = row.get("node_json");
+            let Ok(node) = serde_json::from_str::<NodeIR>(&node_json) else {
+                continue;
+            };
+            let ip_type_str: String = row.get("ip_type");
+            let ip_type = match ip_type_str.as_str() {
+                "residential" => IpType::Residential,
+                "isp" => IpType::Isp,
+                "datacenter" => IpType::Datacenter,
+                "mobile" => IpType::Mobile,
+                _ => IpType::Unknown,
+            };
+            let unlock_bits: i64 = row.get("unlock_bits");
+            let checked_at_str: String = row.get("last_checked_at");
+            let checked_at = DateTime::parse_from_rfc3339(&checked_at_str)
+                .ok()
+                .map(|dt| dt.with_timezone(&Utc));
+
+            let result = CheckResult {
+                tcp_latency_ms: row.get::<Option<i64>, _>("tcp_latency_ms").map(|v| v as u32),
+                http_latency_ms: row.get::<Option<i64>, _>("http_latency_ms").map(|v| v as u32),
+                download_mbps: row.get::<Option<f64>, _>("download_mbps").map(|v| v as f32),
+                exit_ip: row.get("exit_ip"),
+                country_code: row.get("country_code"),
+                asn: row.get::<Option<i64>, _>("asn").map(|v| v as u32),
+                ip_type,
+                unlocks: UnlockFlags::from_bits_truncate(unlock_bits as u64),
+                score: row.get::<f64, _>("ema_score") as f32,
+                checked_at,
+                success_runs: row.get::<Option<i64>, _>("success_runs"),
+            };
+
+            out.push(CheckedNode {
+                node: Arc::new(node),
+                result,
+                display_name: None,
+            });
+        }
+        Ok(out)
+    }
+
+    /// G1: 军火库渲染前 TCP 剔死（对齐军火库会话"合并时自动剔死节点"）——
+    /// 对给定节点做 TCP 握手（50 并发），失败者 fail_count 直接打到 max_fail_count，下轮渲染即逐出
+    pub async fn evict_dead_nodes(
+        &self,
+        nodes: &[CheckedNode],
+        max_fail_count: i64,
+    ) -> CoreResult<usize> {
+        use futures::StreamExt;
+        use tokio::net::TcpStream;
+
+        // UDP/QUIC 协议不做 TCP 剔死，跳过。
+        // 注：闭包只吃 owned 值——引用参数闭包会触发 rustc #102211 HRTB Send 误报
+        let mut tcp_candidates: Vec<CheckedNode> = Vec::new();
+        for item in nodes {
+            if matches!(
+                item.node.protocol,
+                pf_core::Protocol::Hysteria2 { .. } | pf_core::Protocol::Tuic { .. }
+            ) {
+                continue;
+            }
+            tcp_candidates.push(item.clone());
+        }
+
+        let futs: Vec<_> = tcp_candidates
+            .into_iter()
+            .map(|node| async move {
+                let addr = (node.node.server.as_str(), node.node.port);
+                let ok = tokio::time::timeout(
+                    std::time::Duration::from_millis(2500),
+                    TcpStream::connect(addr),
+                )
+                .await
+                .is_ok_and(|r| r.is_ok());
+                if ok { None } else { Some(hex::encode(node.node.fingerprint)) }
+            })
+            .collect();
+
+        let dead_fps: Vec<String> = futures::stream::iter(futs)
+            .buffer_unordered(50)
+            .filter_map(|x| async move { x })
+            .collect()
+            .await;
+
+        if dead_fps.is_empty() {
+            return Ok(0);
+        }
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        for chunk in dead_fps.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "UPDATE nodes SET fail_count = ? WHERE fingerprint IN ({placeholders})"
+            );
+            let mut q = sqlx::query(&sql).bind(max_fail_count);
+            for fp in chunk {
+                q = q.bind(fp);
+            }
+            q.execute(&mut *tx)
+                .await
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(dead_fps.len())
+    }
+
+    /// G3: 三检全过节点加一轮稳定分（success_runs +1），账本向稳定核倾斜
+    pub async fn bump_success_runs(&self, fingerprints: &[pf_core::NodeFingerprint]) -> CoreResult<usize> {
+        if fingerprints.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        let mut n = 0usize;
+        for chunk in fingerprints.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "UPDATE nodes SET success_runs = success_runs + 1 WHERE fingerprint IN ({placeholders})"
+            );
+            let mut q = sqlx::query(&sql);
+            for fp in chunk {
+                q = q.bind(hex::encode(fp));
+            }
+            let r = q
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+            n += r.rows_affected() as usize;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(n)
+    }
+
     pub async fn record_run(
         &self,
         started_at: DateTime<Utc>,

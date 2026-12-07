@@ -12,3 +12,6 @@ thiserror = { workspace = true }
 bitflags = { workspace = true }
 chrono = { workspace = true }
 reqwest = { workspace = true }
+
+[dev-dependencies]
+toml = { workspace = true }

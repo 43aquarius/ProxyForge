@@ -26,6 +26,10 @@ pub enum CoreError {
     #[error("storage error: {0}")]
     Storage(String),
 
+    /// G5: 防并发锁被占用（CLI 约定退出码 4）
+    #[error("another proxyforge run is active: {0}")]
+    Busy(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

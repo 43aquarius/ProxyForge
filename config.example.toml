@@ -94,3 +94,36 @@ bind = "127.0.0.1:8080"
 # auth_token = "change-me-in-production"
 cron = "0 0 */4 * * *"
 db_path = "sqlite://./data/proxyforge.db?mode=rwc"
+
+# ============================================================
+# v0.5.0：运行纪律（对齐军火库会话的 pnh.lock / last-run.json / 心跳战报）
+# ============================================================
+[engine]
+# 防并发锁：run / ingest / library --sweep / serve-cron 全部共享；陈锁自动回收
+# lock_file = "./data/proxyforge.lock"
+lock_stale_secs = 1500            # 25 分钟，与军火库会话一致
+# 每轮战报原子覆写（完整 RunReport / IngestReport JSON，机器可读）
+# report_file = "./data/last-run.json"
+# 心跳追加：每轮一行 "<ISO> proxyforge run ok published=N library=M"
+# heartbeat_file = "./data/heartbeat.log"
+
+# ============================================================
+# v0.5.0：跨次合并军火库（G1-G4）
+# 多轮验证结果累积成一份常青订阅：宽容保留 + 稳定核分层 + 专项国置顶 + 合并期剔死
+# 每轮 run 自动吸收重渲染；也可单独 `proxyforge library [--sweep]` 手动渲染
+# ============================================================
+[library]
+enabled = false
+absorb_runs = true               # 每轮 run 后自动吸收并重渲染军火库
+max_nodes = 120                   # 库容上限（按稳定轮数 + EMA 评分择优）
+grace_days = 14                   # 宽容保留天数：最近一次通过超 N 天逐出
+min_success_runs = 0              # 入库门槛：历史成功轮数 ≥ N
+max_fail_count = 5                # 逐出门槛：连续失败轮数达到 N 不入库
+focus_countries = ["US"]          # 专项国置顶（对齐军火库 US 专项组）
+
+[[library.outputs]]
+name = "library-clash"
+format = "clash"
+filename = "library.yaml"
+rename_template = "{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms{% if runs >= 3 %} | ⭐稳{{ runs }}轮{% endif %}"
+max_nodes = 120
