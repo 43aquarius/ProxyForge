@@ -138,7 +138,29 @@ impl Converter for ClashConverter {
         let mut proxy_names = Vec::new();
         let mut seen_names = HashMap::new();
 
-        for item in nodes.iter().take(limit) {
+        // G4: 专项国置顶（对齐军火库会话 US 专项组）——命中国别的节点排最前，稳定排序不破坏其余次序
+        let focus: std::collections::HashSet<String> = profile
+            .focus_countries
+            .as_ref()
+            .map(|v| v.iter().map(|c| c.trim().to_uppercase()).filter(|c| !c.is_empty()).collect())
+            .unwrap_or_default();
+        let order: Vec<usize> = if focus.is_empty() {
+            (0..nodes.len()).collect()
+        } else {
+            let mut idx: Vec<usize> = (0..nodes.len()).collect();
+            idx.sort_by_key(|&i| {
+                let cc = nodes[i]
+                    .result
+                    .country_code
+                    .as_deref()
+                    .unwrap_or("UN")
+                    .to_uppercase();
+                !focus.contains(&cc)
+            });
+            idx
+        };
+
+        for item in order.iter().map(|&i| &nodes[i]).take(limit) {
             let name = unique_name(item, profile, &mut seen_names);
             let mut map = Map::new();
             map.insert("name".into(), Value::String(name.clone()));
@@ -279,14 +301,22 @@ impl Converter for ClashConverter {
             }
             let gname = format!("{} {} 节点", country_code_to_flag(&cc), cc);
             country_group_names.push(gname.clone());
-            country_groups.push(json!({
+            country_groups.push((cc, json!({
                 "name": gname,
                 "type": "url-test",
                 "proxies": list,
                 "url": "http://www.gstatic.com/generate_204",
                 "interval": 300,
                 "tolerance": 50
-            }));
+            })));
+        }
+        // G4: 专项国分组紧随稳定核置顶展示
+        if !focus.is_empty() {
+            country_groups.sort_by_key(|(cc, _)| !focus.contains(cc));
+            country_group_names = country_groups
+                .iter()
+                .map(|(_, g)| g["name"].as_str().unwrap_or_default().to_string())
+                .collect();
         }
 
         let mut selector_items = vec![
@@ -331,7 +361,7 @@ impl Converter for ClashConverter {
                 "tolerance": 50
             }));
         }
-        proxy_groups.extend(country_groups);
+        proxy_groups.extend(country_groups.into_iter().map(|(_, g)| g));
 
         let doc = json!({
             "mixed-port": 7890,
@@ -596,6 +626,7 @@ mod tests {
             filename: "clash.yaml".into(),
             rename_template: Some("{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms".into()),
             max_nodes: None,
+            focus_countries: None,
         };
         let yaml = ClashConverter.convert(&[n1, n2], &profile).unwrap();
         assert!(yaml.contains("UN | 0.0Mbps | 0ms #2"));
@@ -623,6 +654,7 @@ mod tests {
             filename: "clash.yaml".into(),
             rename_template: Some("{{ flag }} {{ country }} | 历{{ runs }}轮".into()),
             max_nodes: None,
+            focus_countries: None,
         };
         let yaml = ClashConverter.convert(&[n.clone()], &profile).unwrap();
         assert!(yaml.contains("⭐ 稳定核"), "stable core group must be emitted");
@@ -630,5 +662,40 @@ mod tests {
 
         let sb = SingBoxConverter.convert(&[n], &profile).unwrap();
         assert!(sb.contains("ProxyForge-Stable"));
+    }
+
+    #[test]
+    fn focus_countries_pinned_first() {
+        fn node(fp: u8, name: &str, cc: &str) -> CheckedNode {
+            let mut n = CheckedNode::new(Arc::new(NodeIR {
+                fingerprint: [fp; 32],
+                name: name.into(),
+                source: "t".into(),
+                server: format!("1.2.3.{fp}"),
+                port: 443,
+                protocol: Protocol::Trojan { password: "p".into() },
+                tls: None,
+                transport: None,
+            }));
+            n.result.country_code = Some(cc.into());
+            n
+        }
+        // 顺序：DE 在前 US 在后；focus US 后 US 应顶到最前
+        let nodes = [node(1, "de1", "DE"), node(2, "us1", "US"), node(3, "de2", "DE")];
+        let profile = OutputProfile {
+            name: "clash".into(),
+            format: "clash".into(),
+            filename: "clash.yaml".into(),
+            rename_template: None,
+            max_nodes: None,
+            focus_countries: Some(vec!["US".into()]),
+        };
+        let yaml = ClashConverter.convert(&nodes, &profile).unwrap();
+        let us_pos = yaml.find("us1").unwrap();
+        let de1_pos = yaml.find("de1").unwrap();
+        assert!(us_pos < de1_pos, "US node must be pinned before DE nodes in proxies");
+        let us_group = yaml.find("🇺🇸 US 节点").unwrap();
+        let de_group = yaml.find("🇩🇪 DE 节点").unwrap();
+        assert!(us_group < de_group, "US group must precede DE group");
     }
 }

@@ -18,6 +18,29 @@
 - **R8 订阅拉取统计**：`/api/stats` 新增 `sub_hits`（按格式计数）与 `last_sub_fetch`；`/metrics` 新增 `proxyforge_sub_fetch_total` 计数器。
 - **R5 通用 Webhook 发布器**：新增 `http_hook` 发布器（PUT/POST + 可选 Bearer 鉴权），适配自建订阅服务 / Cloudflare Worker / R2。
 
+## v0.5.0 新增（让 PF 覆盖军火库运维会话的全部能力）
+
+- **G1 跨次合并军火库（`[library]`）**：把多轮验证结果累积成一份常青订阅——宽容保留（`grace_days` 内通过不逐出）、稳定核门槛（`min_success_runs`）、连续失败上限（`max_fail_count`）、专项国置顶（`focus_countries`），每轮 `run` 后自动吸收重渲染，也可 `proxyforge library [--sweep]` 手动渲染（`--sweep` 渲染前对库内节点做 TCP 剔死，对齐军火库"合并时自动剔死"语义）。
+- **G2 外部输入吸收（`proxyforge ingest`）**：一行命令吸收任意本地 `clash.yaml` / Base64 订阅 / 明文 URI 文件（或 http(s) URL），自动识别格式、指纹去重、全链路验证后吸收入库；上游已验证过的产物可用 `--no-verify` 直接入库。
+- **G3 三检吸收法**：`ingest --verify-rounds 3 --verify-interval-secs 120` 同快照多轮 mihomo 抽检（每节点独立 socks listener，204 口径）——首轮失败但任一抽检通过则救回吸收（并集口径），全部轮次通过者获得额外稳定分（账本向稳定核倾斜）。
+- **G5 防并发锁**：`[engine] lock_file` 配置后，`run` / `ingest` / `library --sweep` / serve-cron 全部共享同一把锁；陈锁（默认 1500s）自动回收接管；被占用时以退出码 4 终止。
+- **G6 战报落盘**：`[engine] report_file` 每轮原子覆写完整 `RunReport`/`IngestReport` JSON（机器可读，适配 CI 与告警），`heartbeat_file` 追加一行心跳摘要。
+- **G7 clash 产物 mihomo -t 硬校验**：发布前对渲染后的 clash.yaml 跑 `mihomo -t` 整配置校验，报错可定位时按 proxies 序号外科剔除后重渲染（最多 5 轮自愈），无法自愈则拒绝发布——订阅文件永远不会是非法配置。
+- **G4 专项国置顶**：输出档可配 `focus_countries = ["US"]`，命中国别的节点与分组排在最前（对齐军火库 US 专项组高频用法）。
+
+语义化退出码（N8 扩展）：0=成功，2=全部源/输入失败，3=部分源失败但有产出，4=防并发锁被占。
+
+```bash
+# 吸收外部订阅（默认全链路验证 + 入库 + 重渲染军火库）
+./target/release/proxyforge -c config.toml ingest ./upstream-clash.yaml --source-name pf-upstream
+
+# 三检吸收法（2 分钟间隔共三检，入并集、全过加稳定分）
+./target/release/proxyforge -c config.toml ingest ./upstream-clash.yaml --verify-rounds 3 --verify-interval-secs 120
+
+# 手动渲染军火库（渲染前 TCP 剔死）
+./target/release/proxyforge -c config.toml library --sweep
+```
+
 ## 快速开始
 
 ```bash
@@ -35,6 +58,12 @@ cp config.example.toml config.toml
 
 # 或一次性运行（适配 GitHub Actions / Cron）
 ./target/release/proxyforge -c config.toml run --no-db
+
+# 吸收外部订阅文件（clash.yaml / base64 / 明文 URI，或 URL）
+./target/release/proxyforge -c config.toml ingest ./upstream-clash.yaml
+
+# 渲染跨次合并军火库（--sweep 渲染前 TCP 剔死）
+./target/release/proxyforge -c config.toml library --sweep
 ```
 
 ## 目录结构
@@ -46,6 +75,6 @@ cp config.example.toml config.toml
 - `crates/pf-converter`：Clash / Sing-box / Base64 转换器与国旗/解锁重命名
 - `crates/pf-publisher`：本地文件、GitHub Gist、WebDAV 与通用 HTTP Webhook 发布器
 - `crates/pf-storage`：SQLite 持久化、EMA 历史评分与历史存活池复用
-- `crates/pf-engine`：全链路编排与 Cron 定时调度
+- `crates/pf-engine`：全链路编排、Cron 定时调度、外部输入吸收（ingest 三检法）、跨次军火库渲染、防并发锁与战报落盘
 - `crates/pf-server`：Axum 订阅服务、WebSocket 进度流与内嵌 Web 控制台
 - `crates/pf-cli`：`proxyforge` 命令行入口

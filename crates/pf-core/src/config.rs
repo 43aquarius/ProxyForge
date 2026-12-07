@@ -17,6 +17,12 @@ pub struct AppConfig {
     pub publishers: Vec<PublisherConfig>,
     #[serde(default)]
     pub server: ServerConfig,
+    /// 运行纪律：防并发锁 / 战报文件 / 心跳文件（对应军火库会话的 pnh.lock + last-run.json + heartbeat）
+    #[serde(default)]
+    pub engine: EngineConfig,
+    /// 跨次合并军火库：累积多轮验证结果的独立订阅输出（对应军火库会话的 merged 库）
+    #[serde(default)]
+    pub library: LibraryConfig,
 }
 
 fn default_version() -> u32 {
@@ -242,6 +248,9 @@ pub struct OutputProfile {
     pub filename: String,
     pub rename_template: Option<String>,
     pub max_nodes: Option<usize>,
+    /// 专项国置顶（如 ["US"]）：命中国别组的节点与分组排在最前（对应军火库 US 专项组）
+    #[serde(default)]
+    pub focus_countries: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,4 +311,97 @@ fn default_http_content_type() -> String {
 }
 fn default_db_path() -> String {
     "sqlite://./data/proxyforge.db?mode=rwc".to_string()
+}
+
+/// 运行纪律配置（G5 防并发锁 / G6 战报落盘）：对齐军火库会话的 pnh.lock / last-run.json / 心跳战报
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineConfig {
+    /// 防并发锁文件路径（如 "./data/proxyforge.lock"）；留空不启用。
+    /// run / ingest / serve-cron 全部共享该锁；陈锁超过 lock_stale_secs 自动回收
+    #[serde(default)]
+    pub lock_file: Option<String>,
+    /// 陈锁判定阈值秒数（默认 1500 秒 = 25 分钟，与军火库会话一致）
+    #[serde(default = "default_lock_stale_secs")]
+    pub lock_stale_secs: u64,
+    /// 战报文件路径（如 "./data/last-run.json"）：每轮 run/ingest 结束后原子写入完整 RunReport
+    #[serde(default)]
+    pub report_file: Option<String>,
+    /// 心跳文件路径（如 "./data/heartbeat.log"）：每轮结束追加一行机器可读摘要
+    #[serde(default)]
+    pub heartbeat_file: Option<String>,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            lock_file: None,
+            lock_stale_secs: default_lock_stale_secs(),
+            report_file: None,
+            heartbeat_file: None,
+        }
+    }
+}
+
+fn default_lock_stale_secs() -> u64 {
+    1500
+}
+
+/// 跨次合并军火库（G1）：把多轮验证结果累积成一份常青订阅，对齐军火库会话的 merged 库
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryConfig {
+    /// 是否启用军火库输出（默认 false）
+    #[serde(default = "default_false")]
+    pub enabled: bool,
+    /// 每轮 run 后自动吸收并重渲染军火库（默认 true；false 时只能通过 `proxyforge library` 手动渲染）
+    #[serde(default = "default_true")]
+    pub absorb_runs: bool,
+    /// 军火库最大节点数（默认 120，按稳定轮数 + EMA 评分择优截断）
+    #[serde(default = "default_library_max_nodes")]
+    pub max_nodes: usize,
+    /// 宽容保留天数（默认 14）：最近一次验证通过超过 N 天的节点逐出军火库（对齐军火库会话 grace 语义）
+    #[serde(default = "default_grace_days")]
+    pub grace_days: u32,
+    /// 入库门槛：历史成功轮数 ≥ N 才进军火库（默认 0 = 不设门槛）
+    #[serde(default = "default_min_success_runs")]
+    pub min_success_runs: i64,
+    /// 逐出门槛：连续失败轮数 ≥ N 的节点不进军火库（默认 5，比 strike 冷宫的 3 略宽容）
+    #[serde(default = "default_max_fail_count")]
+    pub max_fail_count: i64,
+    /// 专项国置顶（如 ["US"]）：命中国别的节点在军火库中排序最前，对应分组紧随稳定核
+    #[serde(default)]
+    pub focus_countries: Vec<String>,
+    /// 军火库输出档（复用 OutputProfile，可多格式多目标）
+    #[serde(default)]
+    pub outputs: Vec<OutputProfile>,
+}
+
+impl Default for LibraryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            absorb_runs: true,
+            max_nodes: default_library_max_nodes(),
+            grace_days: default_grace_days(),
+            min_success_runs: default_min_success_runs(),
+            max_fail_count: default_max_fail_count(),
+            focus_countries: Vec::new(),
+            outputs: Vec::new(),
+        }
+    }
+}
+
+fn default_false() -> bool {
+    false
+}
+fn default_library_max_nodes() -> usize {
+    120
+}
+fn default_grace_days() -> u32 {
+    14
+}
+fn default_min_success_runs() -> i64 {
+    0
+}
+fn default_max_fail_count() -> i64 {
+    5
 }
