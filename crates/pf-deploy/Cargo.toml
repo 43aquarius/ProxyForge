@@ -1,0 +1,16 @@
+[package]
+name = "pf-deploy"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pf-core = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+reqwest = { workspace = true }
+percent-encoding = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }

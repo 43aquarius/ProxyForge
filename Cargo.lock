@@ -1395,7 +1395,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pf-checker"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1413,20 +1413,16 @@ dependencies = [
 
 [[package]]
 name = "pf-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
- "chrono",
  "clap",
- "percent-encoding",
  "pf-core",
+ "pf-deploy",
  "pf-engine",
  "pf-server",
  "pf-storage",
- "reqwest",
- "serde",
  "serde_json",
- "serde_yaml",
  "tokio",
  "toml",
  "tracing",
@@ -1435,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "pf-collector"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1451,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "pf-converter"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1466,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "pf-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "bitflags",
@@ -1480,8 +1476,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-deploy"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "percent-encoding",
+ "pf-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "pf-engine"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "cron",
@@ -1505,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "pf-parser"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1521,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "pf-publisher"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "pf-core",
@@ -1533,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "pf-server"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "axum",
  "chrono",
@@ -1541,6 +1553,7 @@ dependencies = [
  "pf-checker",
  "pf-converter",
  "pf-core",
+ "pf-deploy",
  "pf-engine",
  "pf-storage",
  "qrcode",
@@ -1554,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "pf-storage"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "futures",

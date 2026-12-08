@@ -9,12 +9,13 @@ members = [
     "crates/pf-publisher",
     "crates/pf-storage",
     "crates/pf-engine",
+    "crates/pf-deploy",
     "crates/pf-server",
     "crates/pf-cli",
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 license = "MIT"
 authors = ["ProxyForge Contributors"]
@@ -73,4 +74,5 @@ pf-checker = { path = "crates/pf-checker" }
 pf-publisher = { path = "crates/pf-publisher" }
 pf-storage = { path = "crates/pf-storage" }
 pf-engine = { path = "crates/pf-engine" }
+pf-deploy = { path = "crates/pf-deploy" }
 pf-server = { path = "crates/pf-server" }

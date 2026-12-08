@@ -9,8 +9,6 @@ use std::sync::Arc;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-mod deploy;
-
 /// U1: 双击即用默认配置——config.toml 缺失时自动生成
 /// （内置高产出池采集 → 双内核检测 → ./dist 发布 → SQLite 军火库 → :7210 控制台）
 const DEFAULT_CONFIG_TOML: &str = r#"version = 1
@@ -348,7 +346,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(Commands::Deploy { apply, target, no_config_check }) => {
-            deploy::run(&config, apply, &target, !no_config_check).await?;
+            let _report = pf_deploy::run(&config, apply, &target, !no_config_check).await?;
             Ok(())
         }
     }

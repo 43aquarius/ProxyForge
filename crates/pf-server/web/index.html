@@ -50,6 +50,12 @@
     .deep:hover { border-color: var(--accent); }
     .deep .arr { color: var(--accent); }
     .deep small { color: var(--muted); display: block; font-size: 0.72rem; }
+    .local-clients { margin-bottom: 14px; }
+    .local-clients .lc-title { color: var(--muted); font-size: 0.78rem; margin-bottom: 6px; }
+    .local-clients .lc-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 7px 12px; font-size: 0.82rem; margin-bottom: 6px; }
+    .local-clients .lc-item small { display: block; font-size: 0.72rem; margin-top: 2px; }
+    .local-clients .lc-run { color: #4ade80; }
+    .local-clients .lc-stop { color: #94a3b8; }
     .modal .row-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
     .hint { color: var(--muted); font-size: 0.75rem; line-height: 1.6; margin-top: 10px; }
   </style>
@@ -143,6 +149,7 @@
         <img id="m-qr-img" alt="二维码加载中..." />
         <div class="qr-side deep-list" id="m-deep"></div>
       </div>
+      <div class="local-clients" id="m-local"></div>
       <div class="hint" id="m-hint"></div>
       <div style="text-align:right;margin-top:10px;">
         <button class="pill" onclick="closeModal()">关闭</button>
@@ -289,6 +296,60 @@
       return true;
     }
 
+    /* ---------- 本机代理软件：已运行直接导入，未运行才拉起 ---------- */
+
+    function authHeaders() {
+      const token = document.getElementById('token').value.trim();
+      return token ? { 'Authorization': 'Bearer ' + token } : {};
+    }
+
+    function localDeepLink(key) {
+      const scheme = key === 'hiddify' ? 'hiddify' : 'clash';
+      return `${scheme}://install-config?url=${encodeURIComponent(subUrl('clash'))}&name=ProxyForge`;
+    }
+
+    async function renderLocalClients() {
+      const box = document.getElementById('m-local');
+      if (!box) return;
+      try {
+        const res = await fetch('/api/clients', { headers: authHeaders() });
+        if (!res.ok) throw new Error(await res.text());
+        const report = await res.json();
+        const clients = (report.detected || []).filter(c => ['clash-verge', 'flclash', 'hiddify'].includes(c.key));
+        if (!clients.length) { box.innerHTML = ''; return; }
+        box.innerHTML = '<div class="lc-title">本机代理软件（已运行 → 直接导入配置，不重复打开）</div>' +
+          clients.map(c => {
+            const action = c.running
+              ? `<button class="act" onclick="importLocalClient('${c.key}', event)">直接导入</button>`
+              : `<a class="act act-copy" style="text-decoration:none" href="${localDeepLink(c.key)}">打开并导入</a>`;
+            return `<div class="lc-item"><span>${c.name}<small class="${c.running ? 'lc-run' : 'lc-stop'}">${c.running ? '● 已运行' : '○ 未运行'}</small></span>${action}</div>`;
+          }).join('');
+      } catch (e) {
+        box.innerHTML = `<div class="lc-title">本机客户端探测失败：${String(e.message || e)}</div>`;
+      }
+    }
+
+    async function importLocalClient(key, ev) {
+      const btn = ev && ev.target;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch(`/api/import-client?key=${encodeURIComponent(key)}`, { method: 'POST', headers: authHeaders() });
+        const text = await res.text();
+        if (!res.ok) { alert('导入失败: ' + text); return; }
+        let msg = text;
+        try {
+          const report = JSON.parse(text);
+          const c = (report.detected || []).find(x => x.key === key) || (report.detected || [])[0];
+          if (c) msg = c.applied || c.skipped || text;
+        } catch {}
+        document.getElementById('progress-bar').textContent = msg;
+        alert(msg);
+      } catch (e) {
+        alert('导入失败: ' + e);
+      }
+      renderLocalClients();
+    }
+
     function openSubQr() {
       document.getElementById('m-title').textContent = '订阅二维码 / 一键导入';
       document.getElementById('m-sub').textContent = '手机等代理软件直接扫码或点击导入（跨设备访问请把 127.0.0.1 换成本机局域网 IP）';
@@ -300,8 +361,9 @@
       document.getElementById('m-uri').textContent = base64Sub;
       bindQr(base64Sub);
       renderDeepLinks(deepLinksForSub());
+      renderLocalClients();
       document.getElementById('m-hint').innerHTML =
-        'v2rayN/v2rayNG「订阅分组 → URL」粘贴 Base64 订阅即可自动更新；<br>桌面端 Clash Verge 也可点击上方 clash:// 链接直接导入。';
+        'v2rayN/v2rayNG「订阅分组 → URL」粘贴 Base64 订阅即可自动更新；<br>本机已运行的 Clash Verge / FlClash / Hiddify 用上方「直接导入」，未运行时用 clash:// / hiddify:// 链接拉起。';
       document.getElementById('modal-mask').classList.add('show');
     }
 
@@ -320,6 +382,7 @@
       bindQr(uri);
       // 单节点：扫码导入即用；深链区展示全部节点订阅入口
       renderDeepLinks(deepLinksForSub());
+      document.getElementById('m-local').innerHTML = '';
       document.getElementById('m-hint').innerHTML =
         'v2rayNG / Clash / Shadowrocket 端内「扫二维码」扫描左侧二维码即可导入该节点；<br>右侧按钮为整库订阅一键导入入口。';
       document.getElementById('modal-mask').classList.add('show');
