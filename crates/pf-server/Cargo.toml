@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 pf-core = { workspace = true }
 pf-converter = { workspace = true }
+pf-deploy = { workspace = true }
 pf-checker = { workspace = true }
 pf-engine = { workspace = true }
 pf-storage = { workspace = true }

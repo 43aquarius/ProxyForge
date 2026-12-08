@@ -97,6 +97,8 @@ pub async fn serve(engine: Arc<Engine>, run_on_start: bool, open_browser: bool) 
         .route("/api/qr", get(handle_qr))
         .route("/api/history", get(handle_history))
         .route("/api/trigger", post(handle_trigger))
+        .route("/api/clients", get(handle_clients))
+        .route("/api/import-client", post(handle_import_client))
         .route("/ws/progress", get(handle_ws_progress))
         .route("/metrics", get(handle_metrics))
         .fallback(handle_static_asset)
@@ -329,6 +331,40 @@ async fn handle_trigger(State(state): State<AppState>, headers: HeaderMap) -> Re
     });
 
     (StatusCode::ACCEPTED, "Pipeline run triggered").into_response()
+}
+
+async fn handle_clients(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !check_auth(&state.engine, &headers, None) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    match pf_deploy::detect_and_apply(state.engine.config(), false, "auto", true).await {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImportClientQuery {
+    key: String,
+}
+
+/// v0.6.1：控制台一键导入本机客户端——已运行则直接热载配置，未运行才拉起客户端
+async fn handle_import_client(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ImportClientQuery>,
+) -> Response {
+    if !check_auth(&state.engine, &headers, None) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let key = query.key.trim();
+    if key.is_empty() {
+        return (StatusCode::BAD_REQUEST, "missing client key").into_response();
+    }
+    match pf_deploy::detect_and_apply(state.engine.config(), true, key, true).await {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 async fn handle_ws_progress(

@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 pf-core = { workspace = true }
 pf-engine = { workspace = true }
+pf-deploy = { workspace = true }
 pf-server = { workspace = true }
 pf-storage = { workspace = true }
 tokio = { workspace = true }
@@ -19,8 +20,3 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-reqwest = { workspace = true }
-serde = { workspace = true }
-serde_yaml = { workspace = true }
-percent-encoding = { workspace = true }
-chrono = { workspace = true }

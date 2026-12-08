@@ -70,12 +70,13 @@ jobs:
           #    （浏览器自动打开控制台；无桌面环境用: ./proxyforge serve --no-open）
           # 2. 控制台内点「立即执行全链路检测」，等 2 分钟出节点
           # 3. 每行节点「分享」= 链接+二维码+一键导入；「订阅二维码」扫码即用
+          #    本机已运行的 Clash Verge / FlClash / Hiddify 会显示「直接导入」，不重复打开
           #
           # 常用命令：
           #   ./proxyforge            # 双击即用（serve + 自动开浏览器）
           #   ./proxyforge run        # 一次性全链路（CI/cron）
           #   ./proxyforge deploy     # 探测本机代理软件并打印导入计划
-          #   ./proxyforge deploy --apply  # 自动写入配置/热重载/深链导入
+          #   ./proxyforge deploy --apply  # 已运行客户端直接热载配置；未运行才拉起
           #   ./proxyforge ingest ./xxx.yaml   # 吸收外部订阅
           TXT
 
@@ -131,13 +132,28 @@ jobs:
           # 注意：zip 内是 mihomo-windows-amd64.exe，需统一重命名为 mihomo.exe
           Copy-Item (Get-ChildItem -Recurse "$tmp\mhx" -Filter "*.exe" | Select-Object -First 1).FullName "proxyforge-windows-x86_64\mihomo.exe"
 
-      - name: Win-write bat helpers and compress
+      - name: Win-write readme and compress
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $DIR = "proxyforge-windows-x86_64"
-          Set-Content -Path "$DIR\run.bat" -Value "@echo off`r`nproxyforge.exe run" -Encoding ascii
-          Set-Content -Path "$DIR\serve.bat" -Value "@echo off`r`nproxyforge.exe serve --no-open" -Encoding ascii
+          # v0.6.1：双击即用后 run.bat / serve.bat 已无必要，包内只留使用说明
+          Set-Content -Path "$DIR\使用说明.txt" -Encoding utf8 -Value @"
+          # 双击即用（推荐）
+          # 1. 直接双击 proxyforge.exe
+          #    首次运行自动生成 config.toml 并启动 http://127.0.0.1:7210
+          #    （浏览器自动打开控制台）
+          # 2. 控制台内点「立即执行全链路检测」，等 2 分钟出节点
+          # 3. 每行节点「分享」= 链接+二维码+一键导入；「订阅二维码」扫码即用
+          #    本机已运行的 Clash Verge / FlClash / Hiddify 会显示「直接导入」，不重复打开
+          #
+          # 常用命令（在解压目录打开 cmd / PowerShell）：
+          #   proxyforge.exe            # 双击即用（serve + 自动开浏览器）
+          #   proxyforge.exe run        # 一次性全链路（CI/cron）
+          #   proxyforge.exe deploy     # 探测本机代理软件并打印导入计划
+          #   proxyforge.exe deploy --apply  # 已运行客户端直接热载配置；未运行才拉起
+          #   proxyforge.exe ingest .\xxx.yaml   # 吸收外部订阅
+          "@
           Compress-Archive -Path $DIR -DestinationPath "proxyforge-windows-x86_64.zip"
           Get-ChildItem
 

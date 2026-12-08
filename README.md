@@ -47,6 +47,12 @@
 - **U2 分享链接与二维码**：Web 控制台每个节点一键生成 v2rayN / v2rayNG / Clash / NekoBox 通用分享链接（`vmess/vless/ss/trojan/hysteria2/tuic` 反向编码，与解析器构成 roundtrip 闭环）+ 节点二维码（`/api/qr`，SVG）；订阅中心一键出码与深链导入：v2rayNG `v2rayng://`、Clash Verge `clash://`、sing-box `sing-box://`、Hiddify `hiddify://`、Shadowrocket `sub://`；「复制全部 v2ray 链接」一键批量导入剪贴板。
 - **U3 一键导入本机代理软件（`proxyforge deploy`）**：进程扫描（mihomo / clash / clash-verge / FlClash / sing-box / Hiddify / v2rayN / v2ray / xray / NekoRay 等）+ 已知配置路径探测 + Clash external-controller 探测；`--apply` 自动执行：clash 系内核备份并写入配置 → controller `PUT /configs` 热重载（无需重启），sing-box 内核备份写入 + SIGHUP，GUI 客户端发送深链一键导入，v2ray 系给出就绪订阅 URL。默认仅探测打印计划（DRY-RUN）。
 
+## v0.6.1 修复（已运行客户端不再重复打开）
+
+- **U3 修复：客户端已在运行时直接导入配置**：`proxyforge deploy --apply` 与 Web 控制台「一键导入」检测到目标客户端（Clash Verge / FlClash / Hiddify）已在运行时，不再拉起深链/新实例，而是读取其 external-controller（含 secret）直接热载 PF 配置；客户端未运行时才通过深链拉起导入。
+- **控制台本机客户端区**：「订阅二维码 / 一键导入」弹窗新增「本机代理软件」列表，实时显示已运行/未运行状态与对应动作（已运行 → 直接导入；未运行 → 打开并导入）。
+- **Windows 包精简**：双击即用后 `run.bat` / `serve.bat` 已无必要，安装包移除这两个脚本，改附 `使用说明.txt`（一次性运行仍可用 `proxyforge.exe run`）。
+
 ## 快速开始
 
 ```bash
