@@ -23,6 +23,9 @@ pub struct AppConfig {
     /// 跨次合并军火库：累积多轮验证结果的独立订阅输出（对应军火库会话的 merged 库）
     #[serde(default)]
     pub library: LibraryConfig,
+    /// v0.7.0 国家过滤：指定只保留 / 排除某些国家的节点（空 = 不限制）
+    #[serde(default)]
+    pub filter: FilterConfig,
 }
 
 fn default_version() -> u32 {
@@ -66,6 +69,17 @@ pub enum CollectorConfig {
         #[serde(default = "default_true")]
         enabled: bool,
     },
+}
+
+/// v0.7.0 国家过滤配置：include 非空时只保留命中国家；exclude 优先排除；国别码大小写不敏感
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FilterConfig {
+    /// 只保留这些国家的节点（ISO 3166-1 两位码，如 ["SG", "US"]；空 = 不限制）
+    #[serde(default)]
+    pub include_countries: Vec<String>,
+    /// 排除这些国家的节点（如 ["IR", "RU"]；空 = 不排除）
+    #[serde(default)]
+    pub exclude_countries: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -329,6 +343,12 @@ pub struct EngineConfig {
     /// 心跳文件路径（如 "./data/heartbeat.log"）：每轮结束追加一行机器可读摘要
     #[serde(default)]
     pub heartbeat_file: Option<String>,
+    /// v0.7.0 防自动删除：近 N 天内验证通过的节点自动并入本轮发布集（0 = 关闭保留）
+    #[serde(default = "default_retain_days")]
+    pub retain_days: u32,
+    /// v0.7.0 保留合并上限（防订阅无限膨胀）
+    #[serde(default = "default_retain_max_nodes")]
+    pub retain_max_nodes: usize,
 }
 
 impl Default for EngineConfig {
@@ -338,8 +358,17 @@ impl Default for EngineConfig {
             lock_stale_secs: default_lock_stale_secs(),
             report_file: None,
             heartbeat_file: None,
+            retain_days: default_retain_days(),
+            retain_max_nodes: default_retain_max_nodes(),
         }
     }
+}
+
+fn default_retain_days() -> u32 {
+    3
+}
+fn default_retain_max_nodes() -> usize {
+    800
 }
 
 fn default_lock_stale_secs() -> u64 {

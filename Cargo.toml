@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 license = "MIT"
 authors = ["ProxyForge Contributors"]
@@ -53,6 +53,11 @@ hex = "0.4"
 # 检测、GeoIP 与临时文件 (M4)
 maxminddb = "0.24"
 tempfile = "3.13"
+
+# 内核自动供给（mihomo / sing-box 自动下载解压）
+flate2 = "1.0"
+tar = "0.4"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 # CLI、调度与发布 (M5)
 clap = { version = "4.5", features = ["derive", "env"] }

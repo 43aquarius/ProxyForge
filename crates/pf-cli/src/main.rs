@@ -4,9 +4,9 @@ use pf_core::config::PublisherConfig;
 use pf_core::{AppConfig, CoreError};
 use pf_engine::Engine;
 use pf_storage::NodeStore;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 /// U1: 双击即用默认配置——config.toml 缺失时自动生成
@@ -22,10 +22,10 @@ const DEFAULT_CONFIG_TOML: &str = r#"version = 1
 
 [checker]
 max_rounds = 6
-target_nodes = 250
+target_nodes = 400
 min_publish = 10
 dual_kernel_reverify = true
-# 内核优先在可执行文件同目录与 PATH 中查找（缺失时自动优雅降级）
+# 内核解析优先级（v0.7.0）：配置路径 → PATH → 本机已装代理软件携带的内核 → ./data/kernels 缓存 → 自动下载
 singbox_bin = "sing-box"
 mihomo_bin = "mihomo"
 tcp_timeout_ms = 1200
@@ -53,21 +53,21 @@ name = "clash-meta"
 format = "clash"
 filename = "clash.yaml"
 rename_template = "{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms{% if unlocks %} | {{ unlocks }}{% endif %}"
-max_nodes = 300
+max_nodes = 500
 
 [[outputs]]
 name = "singbox-json"
 format = "singbox"
 filename = "singbox.json"
 rename_template = "{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms{% if unlocks %} | {{ unlocks }}{% endif %}"
-max_nodes = 300
+max_nodes = 500
 
 [[outputs]]
 name = "base64-sub"
 format = "base64"
 filename = "sub.txt"
 rename_template = "{{ flag }} {{ country }} | {{ speed }}Mbps | {{ latency }}ms{% if unlocks %} | {{ unlocks }}{% endif %}"
-max_nodes = 300
+max_nodes = 500
 
 [[publishers]]
 kind = "local"
@@ -82,6 +82,14 @@ db_path = "sqlite://./data/proxyforge.db?mode=rwc"
 lock_file = "./data/proxyforge.lock"
 report_file = "./data/last-run.json"
 heartbeat_file = "./data/heartbeat.log"
+# v0.7.0 防自动删除：近 3 天验证通过的节点自动并入发布集（0 = 关闭）
+retain_days = 3
+retain_max_nodes = 800
+
+# v0.7.0 国家或地区过滤：填国别码即可定向采集（空 = 全部国家或地区）
+[filter]
+include_countries = []
+exclude_countries = []
 
 [library]
 enabled = true
@@ -128,6 +136,12 @@ enum Commands {
         /// N8: 命令行覆盖本地发布目录（覆盖 publishers[kind=local].dir）
         #[arg(long)]
         out_dir: Option<PathBuf>,
+        /// v0.7.0 只保留这些国家或地区的节点（ISO 两位码，逗号分隔，如 "SG,US,JP"；覆盖 [filter]）
+        #[arg(long)]
+        country: Option<String>,
+        /// v0.7.0 排除这些国家或地区的节点（逗号分隔，如 "IR,RU"）
+        #[arg(long)]
+        exclude_country: Option<String>,
     },
     /// G2: 吸收外部输入（本地 clash.yaml / base64 订阅 / 明文 URI 文件，或 http(s) URL），
     /// 吸收后自动重渲染军火库（library.enabled 时）
@@ -200,8 +214,13 @@ async fn main() -> Result<()> {
     let mut config: AppConfig = toml::from_str(&raw_cfg)
         .with_context(|| format!("failed to parse TOML config: {}", cli.config.display()))?;
 
-    // U1: 内核二进制（sing-box / mihomo）PATH 中找不到时回退到可执行文件同目录
-    resolve_kernel_bins(&mut config);
+    // U1: 内核解析（v0.7.0）——配置路径 → PATH → 本机已装代理软件携带内核 → 缓存 → 自动下载
+    // validate / ingest --no-verify 不需要内核，跳过下载避免无谓网络等待
+    let needs_kernels = !matches!(
+        &cli.command,
+        Some(Commands::Validate) | Some(Commands::Ingest { no_verify: true, .. })
+    );
+    resolve_kernel_bins(&mut config, needs_kernels).await;
 
     match cli.command {
         None => {
@@ -225,7 +244,12 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
-        Some(Commands::Run { no_db, out_dir }) => {
+        Some(Commands::Run {
+            no_db,
+            out_dir,
+            country,
+            exclude_country,
+        }) => {
             // N8: 支持 --out-dir 动态覆盖本地发布目录
             if let Some(dir) = out_dir {
                 let dir_str = dir.to_string_lossy().into_owned();
@@ -241,13 +265,16 @@ async fn main() -> Result<()> {
                 }
             }
 
+            // v0.7.0：命令行国家过滤（覆盖 [filter] 配置；未传参 = 用配置文件）
+            let run_filter = build_country_filter(country.as_deref(), exclude_country.as_deref());
+
             let store = if no_db {
                 None
             } else {
                 Some(NodeStore::connect(&config.server.db_path).await?)
             };
             let engine = Engine::new(config, store);
-            let run_result = engine.run_once().await;
+            let run_result = engine.run_once_with_filter(run_filter).await;
             let (report, _) = match map_busy(run_result) {
                 Ok(v) => v,
                 Err(e) => return Err(e),
@@ -376,46 +403,76 @@ fn map_busy<T>(res: Result<T, CoreError>) -> Result<T> {
     }
 }
 
-/// U1: sing-box / mihomo 内核解析——PATH 与可执行文件同目录两级回退（Windows 自动补 .exe）
-fn resolve_kernel_bins(config: &mut AppConfig) {
-    config.checker.singbox_bin = resolve_kernel_bin(&config.checker.singbox_bin);
-    config.checker.mihomo_bin = resolve_kernel_bin(&config.checker.mihomo_bin);
+/// U1 + v0.7.0：内核解析——配置路径 → PATH → 本机已装代理软件携带内核（关键词扫描）
+/// → ./data/kernels 缓存 → GitHub 最新 Release 自动下载（直连失败走镜像）
+async fn resolve_kernel_bins(config: &mut AppConfig, allow_download: bool) {
+    let cache = std::path::PathBuf::from("./data/kernels");
+    let entries: [(pf_core::kernel::KernelKind, &mut String); 2] = [
+        (
+            pf_core::kernel::KernelKind::SingBox,
+            &mut config.checker.singbox_bin,
+        ),
+        (
+            pf_core::kernel::KernelKind::Mihomo,
+            &mut config.checker.mihomo_bin,
+        ),
+    ];
+    for (kind, slot) in entries {
+        let configured = slot.clone();
+        match pf_core::kernel::ensure_kernel(
+            kind,
+            &configured,
+            config.proxy_url.as_deref(),
+            &cache,
+            allow_download,
+        )
+        .await
+        {
+            Some(resolved) => {
+                info!(
+                    kernel = kind.label(),
+                    bin = %resolved.path,
+                    source = resolved.source,
+                    "kernel binary resolved"
+                );
+                if resolved.path != configured {
+                    *slot = resolved.path;
+                }
+            }
+            None => {
+                warn!(
+                    kernel = kind.label(),
+                    bin = %configured,
+                    "kernel unresolved; related stages will degrade gracefully"
+                );
+            }
+        }
+    }
 }
 
-fn resolve_kernel_bin(bin: &str) -> String {
-    if Path::new(bin).exists() || in_path(bin) {
-        return bin.to_string();
+/// v0.7.0：命令行 → CountryFilter（未传参返回 None = 沿用配置文件 [filter]）
+fn build_country_filter(
+    country: Option<&str>,
+    exclude_country: Option<&str>,
+) -> Option<pf_engine::CountryFilter> {
+    if country.is_none() && exclude_country.is_none() {
+        return None;
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return bin.to_string();
-    };
-    let Some(dir) = exe.parent() else {
-        return bin.to_string();
-    };
-    let Some(name) = Path::new(bin).file_name().and_then(|s| s.to_str()) else {
-        return bin.to_string();
-    };
-    let candidate = if cfg!(windows) {
-        dir.join(format!("{name}.exe"))
-    } else {
-        dir.join(name)
-    };
-    if candidate.is_file() {
-        info!(bin = %candidate.display(), "kernel binary resolved next to executable");
-        return candidate.to_string_lossy().into_owned();
-    }
-    bin.to_string()
-}
-
-fn in_path(bin: &str) -> bool {
-    let path = std::env::var("PATH").unwrap_or_default();
-    let sep = if cfg!(windows) { ';' } else { ':' };
-    path.split(sep).any(|dir| {
-        let candidate = if cfg!(windows) {
-            PathBuf::from(dir).join(format!("{bin}.exe"))
-        } else {
-            PathBuf::from(dir).join(bin)
-        };
-        candidate.is_file()
-    })
+    let include: Vec<String> = country
+        .map(|c| {
+            c.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let exclude: Vec<String> = exclude_country
+        .map(|c| {
+            c.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(pf_engine::CountryFilter::parse(&include, &exclude))
 }

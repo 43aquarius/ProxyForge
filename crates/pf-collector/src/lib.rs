@@ -215,6 +215,23 @@ const BUILTIN_PUBLIC_SOURCES: &[(&str, &str)] = &[
     ("zhangdunlong-b64", "https://raw.githubusercontent.com/zhangdunlong/free-v2ray-nodes/main/nodes_base64.txt"),
     ("aiboboxx-sub", "https://raw.githubusercontent.com/aiboboxx/v2rayfree/main/sub"),
     ("shaoyouvip-all", "https://raw.githubusercontent.com/shaoyouvip/free/main/all.yaml"),
+    // === v0.7.0 扩容池（16 个高产聚合源，多协议全量清单 / TG 收割镜像）===
+    ("Epodonios-all", "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/All_Configs_Sub.txt"),
+    ("barry-far-all", "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/All_Configs_Sub.txt"),
+    ("ALIILAPRO-server", "https://raw.githubusercontent.com/ALIILAPRO/v2rayNG-Config/main/server.txt"),
+    ("Pawdroid-sub", "https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub"),
+    ("ermaozi-v2ray", "https://raw.githubusercontent.com/ermaozi/get_proxy/main/subscribe/v2ray.txt"),
+    ("ripaojiedian-sub", "https://raw.githubusercontent.com/ripaojiedian/freenode/main/sub"),
+    ("vxiaovfree-v2", "https://raw.githubusercontent.com/vxiaovfree/proxyV2ray/main/free/v2"),
+    ("freefq-v2", "https://raw.githubusercontent.com/freefq/free/master/v2"),
+    ("mahdibland-eternity", "https://raw.githubusercontent.com/mahdibland/ShadowsocksAggregator/master/Eternity"),
+    ("MhdiTaheri-subbox", "https://raw.githubusercontent.com/MhdiTaheri/V2rayCollector/main/sub/sub_box.txt"),
+    ("soroush-vless", "https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/vless"),
+    ("soroush-vmess", "https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/vmess"),
+    ("soroush-trojan", "https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/trojan"),
+    ("soroush-reality", "https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/reality"),
+    ("Barabama-best", "https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/best.txt"),
+    ("yebekhe-mixed", "https://raw.githubusercontent.com/yebekhe/TelegramV2rayCollector/main/sub/mixed"),
 ];
 
 pub struct AutoPoolCollector {

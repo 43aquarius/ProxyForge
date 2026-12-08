@@ -14,8 +14,8 @@ unlock_concurrency = 64
 max_singbox_nodes = 400
 # 最大检测轮数（默认 6 轮，0 表示不限轮数直到测完或凑齐 target_nodes）
 max_rounds = 6
-# 达到 250 个真实可用且达标节点后立即提前收尾（设为 0 表示全量检测）
-target_nodes = 250
+# 达到 400 个真实可用且达标节点后立即提前收尾（设为 0 表示全量检测）
+target_nodes = 400
 # N6: 最低发布保底数量（低于此数自动降档速率门槛 0.5 -> 0.1 -> 0.0，保住订阅有货）
 min_publish = 10
 # R1: 双内核终验——发布前在 sing-box 复验基础上再用 mihomo 复验一遍，双内核全过才发布
@@ -109,6 +109,19 @@ lock_stale_secs = 1500            # 25 分钟，与军火库会话一致
 # report_file = "./data/last-run.json"
 # 心跳追加：每轮一行 "<ISO> proxyforge run ok published=N library=M"
 # heartbeat_file = "./data/heartbeat.log"
+# v0.7.0 防自动删除：近 N 天验证通过的节点自动并入本轮发布集（0 = 关闭）
+retain_days = 3
+retain_max_nodes = 800             # 保留合并上限（防订阅无限膨胀）
+
+# ============================================================
+# v0.7.0：国家或地区过滤（定向采集）
+# GeoIP 定国后硬筛：include 非空时只保留命中国家或地区；exclude 优先排除
+# CLI 可用 --country SG,US / --exclude-country IR,RU 覆盖；
+# Web 控制台「定向采集」面板选国家或地区后触发即为运行期覆盖
+# ============================================================
+[filter]
+include_countries = []            # 如 ["SG", "US", "JP"]；空 = 不限制
+exclude_countries = []            # 如 ["IR", "RU"]；空 = 不排除
 
 # ============================================================
 # v0.5.0：跨次合并军火库（G1-G4）

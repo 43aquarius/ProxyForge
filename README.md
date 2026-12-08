@@ -4,10 +4,18 @@
 
 ## 核心特性
 
-- **多源自动发现**：内置 28 源实测高活跃公开池（`auto_pool`）、GitHub 活跃仓库自动发现（`github_search`，含工具仓过滤与本地缓存）、多页 Telegram 爬虫（`telegram_channel`）、网页模糊抓取（`web_fuzz`）与多镜像竞速回退。
+- **多源自动发现**：内置 44 源实测高活跃公开池（`auto_pool`）、GitHub 活跃仓库自动发现（`github_search`，含工具仓过滤与本地缓存）、多页 Telegram 爬虫（`telegram_channel`）、网页模糊抓取（`web_fuzz`）与多镜像竞速回退。
 - **全协议解析与指纹去重**：支持 `VLESS (Reality)`、`VMess`、`Trojan`、`Shadowsocks`、`Hysteria2`、`TUIC`，兼容明文 URI、Base64 与 Clash YAML，基于 `blake3` 实现 O(1) 结构化去重。
 - **高吞吐检测流水线**：L1 纯 Rust 1000 并发 TCP 预筛（UDP/QUIC 自动放行）→ 单常驻 `sing-box` 内核 L2 双源 204 测活 → L3 流式测速 → L4 在线/离线双模 GeoIP、住宅/机房 IP 识别与 7 项流媒体/AI 解锁（Netflix / Disney+ / YouTube / TikTok / OpenAI / Claude / Gemini）。
 - **多端订阅与内嵌控制台**：原生导出 Clash Meta、Sing-box JSON、Base64 URI（全局防重名 + 国旗与解锁标签），内置 SQLite 历史存活节点池复用、Axum HTTP 订阅服务、WebSocket 实时进度与单二进制内嵌 Web UI。
+
+## v0.7.0 新增（定向采集 / 防删池 / 内核自动供给 / 控制台重设计）
+
+- **定向采集（国家或地区过滤）**：Web 控制台新增「定向采集」面板——点选国家或地区标签即可只搜集指定国家或地区的节点；也可 CLI `proxyforge run --country SG,US,JP --exclude-country IR,RU` 或配置 `[filter] include_countries / exclude_countries`。GeoIP 定国后硬筛，命中国家或地区之外的节点不进订阅。
+- **防自动删除（保留合并）**：新增 `[engine] retain_days = 3` / `retain_max_nodes = 800`——近 N 天验证通过的历史节点自动并入本轮发布集，单轮抖动失败不再导致节点从订阅中消失；超过 N 天未复验才逐出。
+- **采集源扩容**：内置公开池从 28 源扩到 44 源（新增 Epodonios / barry-far / ALIILAPRO / soroushmirzaei TG 收割系等 16 个高产聚合源），默认 `target_nodes` 250 → 400，输出档 `max_nodes` 300 → 500。
+- **内核自动供给（release 不再捆绑内核）**：v0.7.0 起包内不含 mihomo / sing-box。启动时按优先级解析：配置路径 → PATH → 本机已装代理软件携带内核（Clash Verge / FlClash / Hiddify / v2rayN 关键词引导扫描）→ `./data/kernels` 缓存 → GitHub 最新 Release 自动下载（直连失败走 ghfast.top 镜像，gz/zip/tar.gz 自动解压 + version 冒烟）。
+- **Web 控制台彻底重做**：玻璃拟态暗色设计——KPI 概览卡（节点/住宅/AI 解锁/平均延迟带宽/覆盖国家或地区）、定向采集面板、实时进度步进器（采集→TCP→存活测速→终验）、可排序可分页节点表（延迟/带宽/评分）、检测历史、Toast 通知与全新分享弹窗。
 
 ## v0.4.0 新增（基于生产环境 A/B 实测反馈）
 

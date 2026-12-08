@@ -197,6 +197,50 @@ impl NodeStore {
         Ok(out)
     }
 
+    /// v0.7.0 防自动删除：加载近 N 天内验证通过且未入冷宫的节点（排除本轮已存在指纹），
+    /// 按“稳定轮数 / EMA / 延迟”择优，供保留合并进本轮发布集
+    pub async fn load_recent_verified(
+        &self,
+        days: u32,
+        limit: usize,
+        exclude: &[pf_core::NodeFingerprint],
+    ) -> CoreResult<Vec<CheckedNode>> {
+        let cutoff = (Utc::now() - chrono::Duration::days(days as i64)).to_rfc3339();
+        // 多取 exclude 数量，内存中过裖后截断（避免超大 NOT IN 语句）
+        let fetch_limit = limit.saturating_add(exclude.len()).min(5000) as i64;
+        let rows = sqlx::query(
+            r#"
+            SELECT fingerprint, node_json, tcp_latency_ms, http_latency_ms, download_mbps,
+                   exit_ip, country_code, asn, ip_type, unlock_bits, ema_score, last_checked_at, success_runs
+            FROM nodes
+            WHERE fail_count < 3 AND last_checked_at >= ?1
+            ORDER BY success_runs DESC, ema_score DESC, http_latency_ms ASC
+            LIMIT ?2
+            "#,
+        )
+        .bind(&cutoff)
+        .bind(fetch_limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| CoreError::Storage(e.to_string()))?;
+
+        let exclude_set: HashSet<String> = exclude.iter().map(|fp| hex::encode(fp)).collect();
+        let mut out = Vec::new();
+        for row in rows {
+            let fp_hex: String = row.get("fingerprint");
+            if exclude_set.contains(&fp_hex) {
+                continue;
+            }
+            if let Some(node) = row_to_checked_node(&row) {
+                out.push(node);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// R2: 批量查询节点历史通过轮数（fingerprint hex -> success_runs），供稳定核分层发布使用
     pub async fn success_runs_map(&self, fingerprints: &[pf_core::NodeFingerprint]) -> CoreResult<std::collections::HashMap<String, i64>> {
         use std::collections::HashMap;
@@ -545,5 +589,93 @@ impl NodeStore {
                 alive_count: r.get("alive_count"),
             })
             .collect())
+    }
+}
+
+/// 行记录 → CheckedNode（load_top_nodes / load_library_nodes 同构口径，供 v0.7.0 保留合并复用）
+fn row_to_checked_node(row: &sqlx::sqlite::SqliteRow) -> Option<CheckedNode> {
+    let node_json: String = row.get("node_json");
+    let node = serde_json::from_str::<NodeIR>(&node_json).ok()?;
+    let ip_type_str: String = row.get("ip_type");
+    let ip_type = match ip_type_str.as_str() {
+        "residential" => IpType::Residential,
+        "isp" => IpType::Isp,
+        "datacenter" => IpType::Datacenter,
+        "mobile" => IpType::Mobile,
+        _ => IpType::Unknown,
+    };
+    let unlock_bits: i64 = row.get("unlock_bits");
+    let checked_at_str: String = row.get("last_checked_at");
+    let checked_at = DateTime::parse_from_rfc3339(&checked_at_str)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc));
+
+    Some(CheckedNode {
+        node: Arc::new(node),
+        result: CheckResult {
+            tcp_latency_ms: row.get::<Option<i64>, _>("tcp_latency_ms").map(|v| v as u32),
+            http_latency_ms: row.get::<Option<i64>, _>("http_latency_ms").map(|v| v as u32),
+            download_mbps: row.get::<Option<f64>, _>("download_mbps").map(|v| v as f32),
+            exit_ip: row.get("exit_ip"),
+            country_code: row.get("country_code"),
+            asn: row.get::<Option<i64>, _>("asn").map(|v| v as u32),
+            ip_type,
+            unlocks: UnlockFlags::from_bits_truncate(unlock_bits as u64),
+            score: row.get::<f64, _>("ema_score") as f32,
+            checked_at,
+            success_runs: row.get::<Option<i64>, _>("success_runs"),
+        },
+        display_name: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pf_core::{NodeIR, Protocol};
+
+    /// 构造一个可直接入库的 CheckedNode
+    fn fake_node(name: &str, server: &str, country: &str) -> CheckedNode {
+        let node = NodeIR {
+            name: name.to_string(),
+            source: "test".to_string(),
+            server: server.to_string(),
+            port: 443,
+            fingerprint: blake3::hash(server.as_bytes()).into(),
+            protocol: Protocol::Shadowsocks {
+                method: "aes-256-gcm".into(),
+                password: "x".into(),
+                plugin: None,
+                plugin_opts: None,
+            },
+            tls: None,
+            transport: None,
+        };
+        let mut cn = CheckedNode::new(Arc::new(node));
+        cn.result.country_code = Some(country.to_string());
+        cn.result.score = 60.0;
+        cn
+    }
+
+    #[tokio::test]
+    async fn load_recent_verified_respects_exclude_and_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = format!("sqlite://{}/test.db?mode=rwc", dir.path().display());
+        let store = NodeStore::connect(&db_path).await.unwrap();
+
+        let a = fake_node("a", "1.1.1.1", "SG");
+        let b = fake_node("b", "2.2.2.2", "US");
+        let c = fake_node("c", "3.3.3.3", "HK");
+        store.upsert_checked_nodes(&[a, b.clone(), c]).await.unwrap();
+
+        // 排除 b 后应只剩 a/c（近 3 天窗口内全部命中）
+        let exclude = vec![b.node.fingerprint];
+        let got = store.load_recent_verified(3, 100, &exclude).await.unwrap();
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|n| n.node.fingerprint != b.node.fingerprint));
+
+        // 0 天窗口：cutoff=now，历史 last_checked_at 早于窗口 → 空
+        let none = store.load_recent_verified(0, 100, &[]).await.unwrap();
+        assert!(none.is_empty());
     }
 }

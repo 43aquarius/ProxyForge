@@ -306,10 +306,38 @@ async fn handle_history(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn handle_trigger(State(state): State<AppState>, headers: HeaderMap) -> Response {
+/// v0.7.0：/api/trigger 可选请求体——指定国家或地区定向采集
+#[derive(Deserialize, Default)]
+struct TriggerBody {
+    #[serde(default)]
+    countries: Vec<String>,
+    #[serde(default)]
+    exclude_countries: Vec<String>,
+}
+
+async fn handle_trigger(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<String>,
+) -> Response {
     if !check_auth(&state.engine, &headers, None) {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
+
+    // v0.7.0：可选 JSON 体 {"countries":["SG","US"],"exclude_countries":["IR"]}
+    // 空/非法体 → 沿用配置文件 [filter]；显式传空数组 → 关闭过滤
+    let req: TriggerBody = body
+        .as_deref()
+        .and_then(|b| serde_json::from_str(b).ok())
+        .unwrap_or_default();
+    let run_filter = if req.countries.is_empty() && req.exclude_countries.is_empty() {
+        None
+    } else {
+        Some(pf_engine::CountryFilter::parse(
+            &req.countries,
+            &req.exclude_countries,
+        ))
+    };
 
     let mut flag = state.running.write().await;
     if *flag {
@@ -320,7 +348,7 @@ async fn handle_trigger(State(state): State<AppState>, headers: HeaderMap) -> Re
 
     let bg_state = state.clone();
     tokio::spawn(async move {
-        match bg_state.engine.run_once().await {
+        match bg_state.engine.run_once_with_filter(run_filter).await {
             Ok((report, nodes)) => {
                 *bg_state.latest_nodes.write().await = nodes;
                 info!(alive = report.alive_nodes, "manual trigger completed");

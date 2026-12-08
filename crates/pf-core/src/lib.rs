@@ -1,5 +1,6 @@
 pub mod config;
 pub mod error;
+pub mod kernel;
 pub mod model;
 pub mod traits;
 

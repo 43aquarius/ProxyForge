@@ -1,435 +1,1122 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ProxyForge 控制台</title>
-  <style>
-    :root { --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 24px; }
-    .wrap { max-width: 1240px; margin: 0 auto; }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; gap: 12px; flex-wrap: wrap; }
-    h1 { font-size: 1.5rem; font-weight: 700; }
-    .btn { background: var(--accent); color: #0f172a; border: none; padding: 8px 16px; border-radius: 8px; font-weight: 600; cursor: pointer; }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 18px; }
-    .card { background: var(--card); border-radius: 12px; padding: 14px 16px; }
-    .label { color: var(--muted); font-size: 0.82rem; margin-bottom: 4px; }
-    .val { font-size: 1.5rem; font-weight: 700; }
-    .subs, .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
-    .pill { background: #334155; color: var(--text); padding: 6px 12px; border-radius: 999px; font-size: 0.83rem; text-decoration: none; cursor: pointer; border: none; }
-    .pill:hover { background: #475569; }
-    .pill-qr { background: #0ea5e933; color: var(--accent); }
-    select, input[type="text"], input[type="password"] { padding: 6px 10px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; font-size: 0.85rem; }
-    table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 12px; overflow: hidden; }
-    th, td { padding: 9px 11px; text-align: left; border-bottom: 1px solid #334155; font-size: 0.85rem; }
-    th { color: var(--muted); font-weight: 600; }
-    .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; background: #0ea5e933; color: var(--accent); font-size: 0.74rem; margin-right: 4px; }
-    .tag-ok { background: #22c55e33; color: #4ade80; }
-    .tag-ai { background: #a855f733; color: #c084fc; }
-    .tag-res { background: #22c55e33; color: #4ade80; }
-    .tag-dc { background: #64748b44; color: #cbd5e1; }
-    #progress-bar { margin-bottom: 12px; color: var(--ok); font-size: 0.88rem; min-height: 20px; }
-    .act { background: #22c55e22; color: #4ade80; border: none; padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 0.78rem; font-weight: 600; }
-    .act:hover { background: #22c55e44; }
-    .act-copy { background: #38bdf822; color: var(--accent); }
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ProxyForge · 节点军火库控制台</title>
+<style>
+  /* ============ 设计系统 ============ */
+  :root {
+    --bg-0: #070b16;
+    --bg-1: #0b1120;
+    --card: rgba(148, 163, 184, 0.055);
+    --card-solid: #101827;
+    --card-hover: rgba(148, 163, 184, 0.09);
+    --border: rgba(148, 163, 184, 0.14);
+    --border-strong: rgba(148, 163, 184, 0.25);
+    --text: #e8edf6;
+    --text-dim: #9aa7bb;
+    --text-faint: #64748b;
+    --accent: #6366f1;
+    --accent-2: #22d3ee;
+    --violet: #a78bfa;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --danger: #f87171;
+    --grad: linear-gradient(135deg, #6366f1 0%, #22d3ee 100%);
+    --grad-soft: linear-gradient(135deg, rgba(99,102,241,.18), rgba(34,211,238,.14));
+    --radius: 16px;
+    --radius-sm: 10px;
+    --shadow: 0 8px 32px rgba(2, 6, 23, 0.45);
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scrollbar-color: #2a3654 transparent; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg-0);
+    color: var(--text);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+  /* 背景光晕 */
+  body::before, body::after {
+    content: ""; position: fixed; z-index: -1; border-radius: 50%; filter: blur(110px); pointer-events: none;
+  }
+  body::before { width: 560px; height: 560px; top: -180px; left: -120px; background: rgba(99,102,241,.16); }
+  body::after  { width: 520px; height: 520px; top: -120px; right: -160px; background: rgba(34,211,238,.11); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #223050; border-radius: 8px; border: 2px solid var(--bg-0); }
+  ::-webkit-scrollbar-track { background: transparent; }
+  a { color: var(--accent-2); text-decoration: none; }
 
-    /* 分享/二维码 弹窗 */
-    #modal-mask { display: none; position: fixed; inset: 0; background: #0f172acc; z-index: 50; align-items: center; justify-content: center; padding: 20px; }
-    #modal-mask.show { display: flex; }
-    .modal { background: var(--card); border-radius: 16px; padding: 22px 22px 28px; max-width: 560px; width: 100%; max-height: 90vh; overflow-y: auto; }
-    .modal h3 { font-size: 1.05rem; margin-bottom: 4px; word-break: break-all; }
-    .modal .sub { color: var(--muted); font-size: 0.8rem; margin-bottom: 14px; }
-    .uri-box { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; font-size: 0.78rem; word-break: break-all; color: #a5f3fc; font-family: ui-monospace, monospace; max-height: 110px; overflow-y: auto; margin-bottom: 12px; }
-    .qr-wrap { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 14px; }
-    .qr-wrap img { background: #fff; border-radius: 10px; padding: 8px; width: 200px; height: 200px; }
-    .qr-side { flex: 1; min-width: 200px; }
-    .deep-list { display: flex; flex-direction: column; gap: 7px; }
-    .deep { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 8px 12px; font-size: 0.82rem; cursor: pointer; text-decoration: none; color: var(--text); }
-    .deep:hover { border-color: var(--accent); }
-    .deep .arr { color: var(--accent); }
-    .deep small { color: var(--muted); display: block; font-size: 0.72rem; }
-    .local-clients { margin-bottom: 14px; }
-    .local-clients .lc-title { color: var(--muted); font-size: 0.78rem; margin-bottom: 6px; }
-    .local-clients .lc-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 7px 12px; font-size: 0.82rem; margin-bottom: 6px; }
-    .local-clients .lc-item small { display: block; font-size: 0.72rem; margin-top: 2px; }
-    .local-clients .lc-run { color: #4ade80; }
-    .local-clients .lc-stop { color: #94a3b8; }
-    .modal .row-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
-    .hint { color: var(--muted); font-size: 0.75rem; line-height: 1.6; margin-top: 10px; }
-  </style>
+  .wrap { max-width: 1380px; margin: 0 auto; padding: 0 22px 40px; }
+
+  /* ============ 顶部导航 ============ */
+  nav {
+    position: sticky; top: 0; z-index: 40;
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    background: rgba(7, 11, 22, 0.78);
+    border-bottom: 1px solid var(--border);
+  }
+  .nav-inner { max-width: 1380px; margin: 0 auto; padding: 13px 22px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 11px; user-select: none; }
+  .brand-mark {
+    width: 38px; height: 38px; border-radius: 12px; background: var(--grad);
+    display: grid; place-items: center; box-shadow: 0 4px 18px rgba(99,102,241,.4);
+    flex: none;
+  }
+  .brand-mark svg { width: 21px; height: 21px; }
+  .brand-name { font-size: 1.12rem; font-weight: 800; letter-spacing: .3px; }
+  .brand-name .accent { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .brand-sub { font-size: .68rem; color: var(--text-faint); letter-spacing: 1.5px; text-transform: uppercase; }
+  .nav-spacer { flex: 1; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 13px; border-radius: 999px; font-size: .78rem; font-weight: 600;
+    border: 1px solid var(--border); background: var(--card); white-space: nowrap;
+  }
+  .status-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); flex: none; }
+  .status-pill.running { border-color: rgba(52,211,153,.4); color: #a7f3d0; }
+  .status-pill.running .dot { background: var(--ok); animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(52,211,153,.5);} 50% { box-shadow: 0 0 0 6px rgba(52,211,153,0);} }
+  .token-input {
+    background: var(--bg-1); border: 1px solid var(--border); color: var(--text);
+    padding: 8px 13px; border-radius: 999px; font-size: .8rem; width: 200px; outline: none;
+    transition: border-color .2s;
+  }
+  .token-input:focus { border-color: var(--accent); }
+  .btn-primary {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--grad); color: #fff; border: none; cursor: pointer;
+    padding: 9px 20px; border-radius: 999px; font-size: .84rem; font-weight: 700;
+    box-shadow: 0 4px 16px rgba(99,102,241,.35); transition: transform .15s, box-shadow .15s, opacity .15s;
+    white-space: nowrap;
+  }
+  .btn-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 22px rgba(99,102,241,.5); }
+  .btn-primary:disabled { opacity: .55; cursor: not-allowed; box-shadow: none; }
+  .btn-primary svg { width: 15px; height: 15px; }
+  .spin { animation: rot 1s linear infinite; }
+  @keyframes rot { to { transform: rotate(360deg); } }
+
+  /* ============ KPI 卡片 ============ */
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 14px; margin: 26px 0 18px; }
+  .stat-card {
+    position: relative; overflow: hidden;
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 16px 17px 15px; backdrop-filter: blur(8px); transition: border-color .2s, transform .2s;
+  }
+  .stat-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+  .stat-card::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 2px;
+    background: var(--grad); opacity: .85;
+  }
+  .stat-icon {
+    width: 34px; height: 34px; border-radius: 10px; background: var(--grad-soft);
+    display: grid; place-items: center; margin-bottom: 10px;
+  }
+  .stat-icon svg { width: 17px; height: 17px; stroke: var(--accent-2); }
+  .stat-label { color: var(--text-dim); font-size: .74rem; letter-spacing: .4px; margin-bottom: 3px; }
+  .stat-value { font-size: 1.62rem; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .stat-value.gradient { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+  /* ============ 面板通用 ============ */
+  .panel {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    backdrop-filter: blur(8px); padding: 20px;
+  }
+  .panel-title { display: flex; align-items: center; gap: 9px; font-size: .92rem; font-weight: 700; margin-bottom: 14px; }
+  .panel-title svg { width: 16px; height: 16px; stroke: var(--accent-2); }
+  .panel-title small { color: var(--text-faint); font-weight: 400; font-size: .72rem; margin-left: auto; }
+
+  .duo-grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; margin-bottom: 16px; }
+  @media (max-width: 900px) { .duo-grid { grid-template-columns: 1fr; } }
+
+  /* ============ 定向采集（国家或地区） ============ */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
+    padding: 6px 13px; border-radius: 999px; font-size: .8rem; font-weight: 600;
+    border: 1px solid var(--border); background: var(--bg-1); color: var(--text-dim);
+    transition: all .15s;
+  }
+  .chip:hover { border-color: var(--accent); color: var(--text); }
+  .chip.on {
+    background: var(--grad-soft); border-color: rgba(99,102,241,.65); color: #c7d2fe;
+    box-shadow: 0 0 0 1px rgba(99,102,241,.3), 0 2px 12px rgba(99,102,241,.2);
+  }
+  .chip .fl { font-size: .95rem; }
+  .country-custom-row { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  .mini-input {
+    background: var(--bg-1); border: 1px solid var(--border); color: var(--text);
+    padding: 8px 12px; border-radius: var(--radius-sm); font-size: .8rem; outline: none; flex: 1; min-width: 110px;
+    transition: border-color .2s;
+  }
+  .mini-input:focus { border-color: var(--accent); }
+  .btn-ghost {
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+    background: transparent; color: var(--text-dim); border: 1px solid var(--border);
+    padding: 8px 14px; border-radius: var(--radius-sm); font-size: .8rem; font-weight: 600;
+    transition: all .15s; white-space: nowrap;
+  }
+  .btn-ghost:hover { border-color: var(--accent-2); color: var(--text); background: rgba(34,211,238,.06); }
+  .btn-ghost svg { width: 13px; height: 13px; }
+  .btn-soft {
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+    background: var(--grad-soft); color: #c7d2fe; border: 1px solid rgba(99,102,241,.45);
+    padding: 8px 16px; border-radius: var(--radius-sm); font-size: .8rem; font-weight: 700;
+    transition: all .15s; white-space: nowrap;
+  }
+  .btn-soft:hover { border-color: var(--accent); color: #e0e7ff; }
+  .filter-hint { color: var(--text-faint); font-size: .73rem; line-height: 1.6; margin-top: 10px; }
+
+  /* ============ 订阅卡片 ============ */
+  .sub-list { display: flex; flex-direction: column; gap: 9px; }
+  .sub-item {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 10px 13px; transition: border-color .15s;
+  }
+  .sub-item:hover { border-color: var(--border-strong); }
+  .sub-item .fmt {
+    font-family: var(--mono); font-size: .72rem; font-weight: 700; letter-spacing: .5px;
+    padding: 3px 8px; border-radius: 6px; background: rgba(34,211,238,.12); color: var(--accent-2); flex: none;
+  }
+  .sub-item .url {
+    flex: 1; font-family: var(--mono); font-size: .71rem; color: var(--text-dim);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+  }
+  .icon-btn {
+    flex: none; width: 30px; height: 30px; border-radius: 8px; cursor: pointer;
+    background: var(--card); border: 1px solid var(--border); color: var(--text-dim);
+    display: grid; place-items: center; transition: all .15s;
+  }
+  .icon-btn:hover { border-color: var(--accent-2); color: var(--accent-2); }
+  .icon-btn svg { width: 14px; height: 14px; }
+  .sub-extra { display: flex; gap: 8px; margin-top: 11px; flex-wrap: wrap; }
+
+  /* ============ 进度区 ============ */
+  .progress-panel { margin-bottom: 16px; display: none; }
+  .progress-panel.show { display: block; }
+  .stepper { display: flex; align-items: center; gap: 0; margin: 6px 0 16px; overflow-x: auto; padding-bottom: 4px; }
+  .step { display: flex; align-items: center; gap: 8px; flex: none; }
+  .step-dot {
+    width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--bg-1); border: 2px solid var(--border-strong); color: var(--text-faint);
+    font-size: .68rem; font-weight: 700; transition: all .3s;
+  }
+  .step-label { font-size: .74rem; color: var(--text-faint); font-weight: 600; white-space: nowrap; }
+  .step-line { width: 42px; height: 2px; background: var(--border-strong); margin: 0 8px; flex: none; }
+  .step.active .step-dot { border-color: var(--accent-2); color: var(--accent-2); box-shadow: 0 0 12px rgba(34,211,238,.45); }
+  .step.active .step-label { color: var(--accent-2); }
+  .step.done .step-dot { border-color: var(--ok); background: rgba(52,211,153,.15); color: var(--ok); }
+  .step.done .step-label { color: var(--ok); }
+  .step.done .step-line, .step.active ~ .step-line { }
+  .bar-track { height: 8px; border-radius: 999px; background: var(--bg-1); border: 1px solid var(--border); overflow: hidden; }
+  .bar-fill { height: 100%; width: 0%; background: var(--grad); border-radius: 999px; transition: width .6s ease; }
+  .progress-meta { display: flex; justify-content: space-between; align-items: baseline; margin-top: 9px; flex-wrap: wrap; gap: 6px; }
+  .progress-stage { font-family: var(--mono); font-size: .74rem; color: var(--accent-2); }
+  .progress-counts { font-size: .76rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+
+  /* ============ 节点表格 ============ */
+  .table-panel { margin-bottom: 16px; }
+  .toolbar { display: flex; gap: 9px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+  .toolbar .search { flex: 1; min-width: 200px; }
+  select.mini-input { appearance: none; -webkit-appearance: none; cursor: pointer; min-width: 0; }
+  .table-scroll { overflow-x: auto; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; background: var(--bg-1); }
+  th, td { padding: 10px 12px; text-align: left; font-size: .8rem; border-bottom: 1px solid rgba(148,163,184,.08); white-space: nowrap; }
+  thead th {
+    position: sticky; top: 0; background: #0d1526; z-index: 5;
+    color: var(--text-dim); font-size: .72rem; font-weight: 700; letter-spacing: .4px;
+    border-bottom: 1px solid var(--border-strong); user-select: none;
+  }
+  th.sortable { cursor: pointer; }
+  th.sortable:hover { color: var(--accent-2); }
+  th .arr { font-size: .62rem; margin-left: 3px; opacity: .8; }
+  tbody tr { transition: background .12s; }
+  tbody tr:hover { background: rgba(99,102,241,.06); }
+  tbody tr:last-child td { border-bottom: none; }
+  td.num { font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: .76rem; }
+  .cc-cell { display: inline-flex; align-items: center; gap: 7px; }
+  .cc-cell .flag { font-size: 1.05rem; }
+  .cc-cell .code { font-family: var(--mono); font-size: .68rem; font-weight: 700; color: var(--text-dim); }
+  .node-name { max-width: 330px; overflow: hidden; text-overflow: ellipsis; font-size: .79rem; }
+  .proto-badge {
+    display: inline-block; padding: 2px 8px; border-radius: 6px;
+    font-family: var(--mono); font-size: .68rem; font-weight: 700; letter-spacing: .3px;
+  }
+  .proto-vless   { background: rgba(167,139,250,.14); color: #c4b5fd; }
+  .proto-vmess   { background: rgba(34,211,238,.13); color: #67e8f9; }
+  .proto-trojan  { background: rgba(244,114,182,.13); color: #f9a8d4; }
+  .proto-shadowsocks { background: rgba(251,146,60,.13); color: #fdba74; }
+  .proto-hysteria2 { background: rgba(52,211,153,.13); color: #6ee7b7; }
+  .proto-tuic   { background: rgba(96,165,250,.13); color: #93c5fd; }
+  .lat-good { color: var(--ok); } .lat-mid { color: var(--warn); } .lat-bad { color: var(--danger); }
+  .speed-cell { display: flex; align-items: center; gap: 8px; }
+  .speed-bar { width: 52px; height: 4px; border-radius: 4px; background: rgba(148,163,184,.15); overflow: hidden; flex: none; }
+  .speed-bar i { display: block; height: 100%; background: var(--grad); border-radius: 4px; }
+  .iptype-res, .iptype-isp { background: rgba(52,211,153,.13); color: #6ee7b7; }
+  .iptype-mobile { background: rgba(251,191,36,.13); color: #fcd34d; }
+  .iptype-datacenter, .iptype-unknown { background: rgba(148,163,184,.13); color: #cbd5e1; }
+  .iptype { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: .68rem; font-weight: 600; }
+  .unlock-badge {
+    display: inline-block; padding: 1.5px 6px; border-radius: 5px; margin-right: 3px;
+    font-family: var(--mono); font-size: .62rem; font-weight: 700;
+  }
+  .unlock-stream { background: rgba(52,211,153,.13); color: #6ee7b7; }
+  .unlock-ai { background: rgba(167,139,250,.15); color: #c4b5fd; }
+  .score-cell { display: flex; align-items: center; gap: 8px; }
+  .score-num { font-family: var(--mono); font-size: .8rem; font-weight: 700; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .row-actions { display: flex; gap: 6px; }
+  .act-btn {
+    padding: 4px 11px; border-radius: 7px; cursor: pointer; font-size: .72rem; font-weight: 600;
+    border: 1px solid var(--border); background: transparent; color: var(--text-dim); transition: all .15s;
+  }
+  .act-btn:hover { border-color: var(--accent-2); color: var(--accent-2); }
+  .act-btn.primary { border-color: rgba(99,102,241,.5); background: rgba(99,102,241,.12); color: #c7d2fe; }
+  .empty-row { text-align: center; color: var(--text-faint); padding: 44px 0 !important; font-size: .84rem; }
+  .table-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 13px; flex-wrap: wrap; }
+  .pager { display: flex; align-items: center; gap: 7px; }
+  .page-btn {
+    min-width: 30px; height: 30px; padding: 0 9px; border-radius: 8px; cursor: pointer;
+    background: var(--bg-1); border: 1px solid var(--border); color: var(--text-dim); font-size: .78rem; font-weight: 600;
+    display: grid; place-items: center; transition: all .15s;
+  }
+  .page-btn:hover:not(:disabled) { border-color: var(--accent-2); color: var(--accent-2); }
+  .page-btn:disabled { opacity: .4; cursor: not-allowed; }
+  .page-ind { font-size: .76rem; color: var(--text-dim); font-variant-numeric: tabular-nums; margin: 0 3px; }
+  .result-count { font-size: .75rem; color: var(--text-faint); }
+
+  /* ============ 历史 ============ */
+  .history-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .hist-card { background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; }
+  .hist-time { font-family: var(--mono); font-size: .68rem; color: var(--text-faint); margin-bottom: 7px; }
+  .hist-row { display: flex; justify-content: space-between; font-size: .76rem; color: var(--text-dim); margin-top: 3px; }
+  .hist-row b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 700; }
+  .hist-row b.good { color: var(--ok); }
+
+  /* ============ 弹窗 ============ */
+  #modal-mask {
+    display: none; position: fixed; inset: 0; z-index: 60;
+    background: rgba(4, 7, 15, .72); backdrop-filter: blur(6px);
+    align-items: center; justify-content: center; padding: 18px;
+  }
+  #modal-mask.show { display: flex; }
+  .modal {
+    background: var(--card-solid); border: 1px solid var(--border-strong); border-radius: 20px;
+    max-width: 640px; width: 100%; max-height: 88vh; overflow-y: auto; padding: 24px;
+    box-shadow: var(--shadow);
+    animation: modalIn .22s cubic-bezier(.2,.9,.3,1.2);
+  }
+  @keyframes modalIn { from { opacity: 0; transform: translateY(14px) scale(.97);} to { opacity: 1; transform: none;} }
+  .modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+  .modal-title { font-size: 1.02rem; font-weight: 800; word-break: break-all; line-height: 1.4; }
+  .modal-sub { color: var(--text-dim); font-size: .78rem; margin-bottom: 16px; font-family: var(--mono); }
+  .modal-close {
+    flex: none; width: 30px; height: 30px; border-radius: 9px; cursor: pointer;
+    background: var(--card); border: 1px solid var(--border); color: var(--text-dim);
+    display: grid; place-items: center; font-size: .9rem;
+  }
+  .modal-close:hover { border-color: var(--danger); color: var(--danger); }
+  .modal-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 13px; }
+  .uri-box {
+    background: var(--bg-0); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 11px 13px; font-size: .74rem; word-break: break-all; color: #a5f3fc;
+    font-family: var(--mono); max-height: 96px; overflow-y: auto; margin-bottom: 15px;
+  }
+  .qr-row { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 14px; }
+  .qr-box {
+    background: #fff; border-radius: 14px; padding: 10px; width: 196px; height: 196px; flex: none;
+    box-shadow: 0 6px 24px rgba(0,0,0,.4);
+  }
+  .qr-box img { width: 100%; height: 100%; border-radius: 6px; }
+  .deep-list { flex: 1; min-width: 210px; display: flex; flex-direction: column; gap: 7px; }
+  .deep-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 9px 13px; font-size: .78rem; text-decoration: none; color: var(--text); transition: border-color .15s;
+  }
+  .deep-item:hover { border-color: var(--accent-2); }
+  .deep-item .di-name { font-weight: 600; }
+  .deep-item small { display: block; color: var(--text-faint); font-size: .68rem; margin-top: 1px; }
+  .deep-item .di-go { color: var(--accent-2); font-size: .74rem; font-weight: 700; white-space: nowrap; }
+  .local-box { margin-bottom: 12px; }
+  .local-title { color: var(--text-faint); font-size: .73rem; font-weight: 700; letter-spacing: .5px; margin-bottom: 8px; }
+  .local-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 9px 13px; font-size: .79rem; margin-bottom: 6px;
+  }
+  .local-item small { display: block; font-size: .68rem; margin-top: 2px; }
+  .run-ind { color: var(--ok); } .stop-ind { color: var(--text-faint); }
+  .modal-hint { color: var(--text-faint); font-size: .72rem; line-height: 1.75; margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 11px; }
+
+  /* ============ Toast ============ */
+  #toasts { position: fixed; right: 18px; bottom: 18px; z-index: 90; display: flex; flex-direction: column; gap: 9px; max-width: 360px; }
+  .toast {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--card-solid); border: 1px solid var(--border-strong); border-radius: 12px;
+    padding: 11px 15px; font-size: .8rem; box-shadow: var(--shadow);
+    animation: toastIn .25s cubic-bezier(.2,.9,.3,1.15);
+  }
+  .toast.ok { border-color: rgba(52,211,153,.5); }
+  .toast.err { border-color: rgba(248,113,113,.55); }
+  .toast svg { width: 15px; height: 15px; flex: none; }
+  .toast.ok svg { stroke: var(--ok); } .toast.err svg { stroke: var(--danger); } .toast.info svg { stroke: var(--accent-2); }
+  .toast.hide { animation: toastOut .25s forwards; }
+  @keyframes toastIn { from { opacity: 0; transform: translateX(30px);} to { opacity: 1; transform: none;} }
+  @keyframes toastOut { to { opacity: 0; transform: translateX(30px);} }
+
+  @media (max-width: 640px) {
+    .wrap { padding: 0 13px 32px; }
+    .nav-inner { padding: 10px 13px; }
+    .token-input { width: 130px; }
+    .stats-grid { grid-template-columns: repeat(2, 1fr); }
+    .node-name { max-width: 170px; }
+    .qr-box { width: 170px; height: 170px; }
+  }
+</style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <h1>ProxyForge 节点聚合与检测控制台</h1>
+
+<!-- ================= 导航 ================= -->
+<nav>
+  <div class="nav-inner">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14.5 3.5 L20.5 9.5 L11 19 L5 20.5 L6.5 14.5 Z"/><path d="M13 8 L16 11"/>
+        </svg>
+      </div>
       <div>
-        <input id="token" type="password" placeholder="可选 Auth Token（未开启可留空）" oninput="updateSubLinks()" style="width:220px;margin-right:8px;" />
-        <button class="btn" id="triggerBtn" onclick="triggerRun()">立即执行全链路检测</button>
+        <div class="brand-name">Proxy<span class="accent">Forge</span></div>
+        <div class="brand-sub">Node Arsenal Console</div>
       </div>
-    </header>
+    </div>
+    <div class="nav-spacer"></div>
+    <div class="status-pill" id="status-pill"><span class="dot"></span><span id="status-text">加载中</span></div>
+    <input id="token" class="token-input" type="password" placeholder="Auth Token（未设置可留空）" oninput="onTokenChange()" />
+    <button class="btn-primary" id="triggerBtn" onclick="triggerRun()">
+      <svg id="triggerIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+      <span id="triggerText">立即执行检测</span>
+    </button>
+  </div>
+</nav>
 
-    <div class="grid">
-      <div class="card"><div class="label">当前可用节点</div><div class="val" id="stat-nodes">-</div></div>
-      <div class="card"><div class="label">住宅 / ISP 节点</div><div class="val" id="stat-res">-</div></div>
-      <div class="card"><div class="label">AI (GPT/CL/GM) 解锁</div><div class="val" id="stat-ai">-</div></div>
-      <div class="card"><div class="label">流水线状态</div><div class="val" id="stat-status">-</div></div>
+<div class="wrap">
+
+  <!-- ================= KPI ================= -->
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 0 20 15.3 15.3 0 0 1 0-20Z"/></svg></div>
+      <div class="stat-label">可用节点</div><div class="stat-value gradient" id="stat-nodes">–</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21s18-2 18-12V5l-9-2-9 2v4c0 10 18 12 18 12Z"/></svg></div>
+      <div class="stat-label">住宅 / ISP</div><div class="stat-value" id="stat-res">–</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12h8M12 8v8"/></svg></div>
+      <div class="stat-label">AI 解锁 (GPT/CL/GM)</div><div class="stat-value" id="stat-ai">–</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 11-13h-7l1-7Z"/></svg></div>
+      <div class="stat-label">平均延迟</div><div class="stat-value" id="stat-lat">–</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14V2M5 10l7 7 7-7"/><path d="M5 21h14"/></svg></div>
+      <div class="stat-label">平均带宽</div><div class="stat-value" id="stat-spd">–</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18Z"/></svg></div>
+      <div class="stat-label">覆盖国家或地区</div><div class="stat-value" id="stat-cc">–</div>
+    </div>
+  </div>
+
+  <!-- ================= 定向采集 + 订阅 ================= -->
+  <div class="duo-grid">
+    <div class="panel">
+      <div class="panel-title">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18Z"/></svg>
+        定向采集 · 只搜集指定国家或地区的节点
+        <small>选国家或地区 → 开始定向检测</small>
+      </div>
+      <div class="chips" id="country-chips"></div>
+      <div class="country-custom-row">
+        <input id="cc-custom" class="mini-input" placeholder="自定义两位国别码，如 TH,PH（回车添加）" onkeydown="if(event.key==='Enter')addCustomCountry()" maxlength="20" />
+        <input id="cc-exclude" class="mini-input" placeholder="排除国家或地区，如 IR,RU（可选）" onkeydown="if(event.key==='Enter')triggerRun()" maxlength="40" />
+      </div>
+      <div class="country-custom-row" style="margin-bottom:0;">
+        <button class="btn-primary" id="triggerBtn2" onclick="triggerRun()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+          开始定向采集
+        </button>
+        <button class="btn-ghost" onclick="applyViewFilter()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M22 3H2l8 9.5V19l4 2v-8.5L22 3Z"/></svg>
+          仅筛选当前视图
+        </button>
+        <button class="btn-ghost" onclick="clearCountries()">清空选择</button>
+      </div>
+      <div class="filter-hint">
+        选中国家或地区后「开始定向采集」：全链路只保留命中国家或地区的节点；不选直接执行 = 采集全部国家或地区。
+        控制台筛选仅影响下方列表与订阅展示，不影响采集。
+      </div>
     </div>
 
-    <div id="progress-bar"></div>
-
-    <div class="subs">
-      <a class="pill" id="link-clash" href="/sub/clash" target="_blank">打开 Clash 订阅</a>
-      <button class="pill" onclick="copySub('clash')">复制 Clash 订阅</button>
-      <a class="pill" id="link-singbox" href="/sub/singbox" target="_blank">打开 Sing-box 订阅</a>
-      <button class="pill" onclick="copySub('singbox')">复制 Sing-box 订阅</button>
-      <a class="pill" id="link-base64" href="/sub/base64" target="_blank">打开 Base64 订阅</a>
-      <button class="pill" onclick="copySub('base64')">复制 Base64 订阅</button>
-      <button class="pill pill-qr" onclick="openSubQr()">订阅二维码 / 一键导入</button>
-      <button class="pill" onclick="copyAllNodeLinks()">复制全部 v2ray 链接</button>
-      <a class="pill" href="/metrics" target="_blank">Prometheus Metrics</a>
+    <div class="panel">
+      <div class="panel-title">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M16 6l-4-4-4 4M12 2v13"/></svg>
+        订阅分发
+        <small>代理软件直接拉取</small>
+      </div>
+      <div class="sub-list">
+        <div class="sub-item">
+          <span class="fmt">BASE64</span><span class="url" id="url-base64">/sub/base64</span>
+          <button class="icon-btn" title="复制" onclick="copySub('base64')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>
+          <button class="icon-btn" title="打开" onclick="openSub('base64')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6M10 14 21 3"/></svg></button>
+        </div>
+        <div class="sub-item">
+          <span class="fmt">CLASH</span><span class="url" id="url-clash">/sub/clash</span>
+          <button class="icon-btn" title="复制" onclick="copySub('clash')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>
+          <button class="icon-btn" title="打开" onclick="openSub('clash')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6M10 14 21 3"/></svg></button>
+        </div>
+        <div class="sub-item">
+          <span class="fmt">SING-BOX</span><span class="url" id="url-singbox">/sub/singbox</span>
+          <button class="icon-btn" title="复制" onclick="copySub('singbox')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>
+          <button class="icon-btn" title="打开" onclick="openSub('singbox')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6M10 14 21 3"/></svg></button>
+        </div>
+      </div>
+      <div class="sub-extra">
+        <button class="btn-soft" onclick="openSubQr()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M21 21v.01M18 18h3v3h-3z"/></svg>
+          订阅二维码 / 一键导入
+        </button>
+        <button class="btn-ghost" onclick="copyAllNodeLinks()">复制全部节点链接</button>
+        <a class="btn-ghost" href="/metrics" target="_blank" style="text-decoration:none;">Metrics</a>
+      </div>
     </div>
+  </div>
 
-    <div class="filters">
-      <input id="f-search" type="text" placeholder="搜索节点/国家/IP..." oninput="renderTable()" />
-      <select id="f-iptype" onchange="renderTable()">
-        <option value="">全部 IP 类型</option>
-        <option value="residential">Residential (住宅)</option>
-        <option value="isp">ISP</option>
-        <option value="mobile">Mobile</option>
-        <option value="datacenter">Datacenter (机房)</option>
-      </select>
-      <select id="f-proto" onchange="renderTable()">
+  <!-- ================= 实时进度 ================= -->
+  <div class="panel progress-panel" id="progress-panel">
+    <div class="panel-title">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+      实时进度
+      <small id="progress-elapsed"></small>
+    </div>
+    <div class="stepper">
+      <div class="step" id="step-collect"><div class="step-dot">1</div><div class="step-label">多源采集</div></div>
+      <div class="step-line"></div>
+      <div class="step" id="step-tcp"><div class="step-dot">2</div><div class="step-label">TCP 预筛</div></div>
+      <div class="step-line"></div>
+      <div class="step" id="step-alive"><div class="step-dot">3</div><div class="step-label">存活 / 解锁 / 测速</div></div>
+      <div class="step-line"></div>
+      <div class="step" id="step-verify"><div class="step-dot">4</div><div class="step-label">双内核终验</div></div>
+      <div class="step-line"></div>
+      <div class="step" id="step-done"><div class="step-dot">✓</div><div class="step-label">完成</div></div>
+    </div>
+    <div class="bar-track"><div class="bar-fill" id="bar-fill"></div></div>
+    <div class="progress-meta">
+      <span class="progress-stage" id="progress-stage">等待流水线事件…</span>
+      <span class="progress-counts" id="progress-counts"></span>
+    </div>
+  </div>
+
+  <!-- ================= 节点表 ================= -->
+  <div class="panel table-panel">
+    <div class="panel-title">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10M15 10v10"/></svg>
+      节点军火库
+      <small id="table-sub">–</small>
+    </div>
+    <div class="toolbar">
+      <input id="f-search" class="mini-input search" placeholder="搜索 名称 / 国家或地区 / 出口 IP …" oninput="onFilterChange()" />
+      <select id="f-country" class="mini-input" onchange="onFilterChange()"><option value="">全部国家或地区</option></select>
+      <select id="f-proto" class="mini-input" onchange="onFilterChange()">
         <option value="">全部协议</option>
-        <option value="vless">VLESS</option>
-        <option value="vmess">VMess</option>
-        <option value="trojan">Trojan</option>
-        <option value="shadowsocks">Shadowsocks</option>
-        <option value="hysteria2">Hysteria2</option>
-        <option value="tuic">TUIC</option>
+        <option value="vless">VLESS</option><option value="vmess">VMess</option>
+        <option value="trojan">Trojan</option><option value="shadowsocks">Shadowsocks</option>
+        <option value="hysteria2">Hysteria2</option><option value="tuic">TUIC</option>
       </select>
-      <select id="f-unlock" onchange="renderTable()">
+      <select id="f-iptype" class="mini-input" onchange="onFilterChange()">
+        <option value="">全部 IP 类型</option>
+        <option value="residential">住宅</option><option value="isp">ISP</option>
+        <option value="mobile">移动</option><option value="datacenter">机房</option>
+      </select>
+      <select id="f-unlock" class="mini-input" onchange="onFilterChange()">
         <option value="">全部解锁</option>
-        <option value="1">Netflix</option>
-        <option value="2">Disney+</option>
-        <option value="8">TikTok</option>
-        <option value="16">OpenAI/GPT</option>
-        <option value="32">Claude</option>
-        <option value="64">Gemini</option>
+        <option value="1">Netflix</option><option value="2">Disney+</option>
+        <option value="8">TikTok</option><option value="16">OpenAI</option>
+        <option value="32">Claude</option><option value="64">Gemini</option>
       </select>
     </div>
-
-    <table>
-      <thead>
-        <tr>
+    <div class="table-scroll">
+      <table>
+        <thead><tr>
           <th>地区</th>
-          <th>节点名称</th>
+          <th class="sortable" onclick="sortBy('name')">节点名称<span class="arr" id="arr-name"></span></th>
           <th>协议</th>
-          <th>延迟 (ms)</th>
-          <th>带宽 (Mbps)</th>
+          <th class="sortable" onclick="sortBy('latency')">延迟<span class="arr" id="arr-latency"></span></th>
+          <th class="sortable" onclick="sortBy('speed')">带宽<span class="arr" id="arr-speed"></span></th>
           <th>IP 类型</th>
-          <th>流媒体 / AI 解锁</th>
-          <th>综合评分</th>
+          <th>解锁</th>
+          <th class="sortable" onclick="sortBy('score')">评分<span class="arr" id="arr-score"></span></th>
           <th>操作</th>
-        </tr>
-      </thead>
-      <tbody id="node-rows"></tbody>
-    </table>
-  </div>
-
-  <!-- 分享弹窗（单节点 / 订阅 二合一） -->
-  <div id="modal-mask" onclick="if(event.target===this)closeModal()">
-    <div class="modal">
-      <h3 id="m-title">分享</h3>
-      <div class="sub" id="m-sub"></div>
-      <div class="row-actions" id="m-actions"></div>
-      <div class="uri-box" id="m-uri"></div>
-      <div class="qr-wrap">
-        <img id="m-qr-img" alt="二维码加载中..." />
-        <div class="qr-side deep-list" id="m-deep"></div>
-      </div>
-      <div class="local-clients" id="m-local"></div>
-      <div class="hint" id="m-hint"></div>
-      <div style="text-align:right;margin-top:10px;">
-        <button class="pill" onclick="closeModal()">关闭</button>
+        </tr></thead>
+        <tbody id="node-rows"></tbody>
+      </table>
+    </div>
+    <div class="table-foot">
+      <span class="result-count" id="result-count"></span>
+      <div class="pager">
+        <button class="page-btn" id="pg-first" onclick="gotoPage(1)">«</button>
+        <button class="page-btn" id="pg-prev" onclick="gotoPage(page-1)">‹</button>
+        <span class="page-ind" id="page-ind"></span>
+        <button class="page-btn" id="pg-next" onclick="gotoPage(page+1)">›</button>
+        <button class="page-btn" id="pg-last" onclick="gotoPage(totalPages())">»</button>
       </div>
     </div>
   </div>
 
-  <script>
-    let allNodes = [];
-    let shareLinks = [];
+  <!-- ================= 历史 ================= -->
+  <div class="panel">
+    <div class="panel-title">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      检测历史
+      <small>最近 8 轮</small>
+    </div>
+    <div class="history-grid" id="history-grid"><div class="hist-card" style="color:var(--text-faint);font-size:.8rem;">暂无历史</div></div>
+  </div>
 
-    function ccToFlag(cc) {
-      if (!cc || cc.length !== 2 || cc === 'UN') return '🌐';
-      return String.fromCodePoint(...[...cc.toUpperCase()].map(c => 0x1F1E6 + c.charCodeAt(0) - 65));
+</div>
+
+<!-- ================= 分享弹窗 ================= -->
+<div id="modal-mask" onclick="if(event.target===this)closeModal()">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="modal-title" id="m-title">分享</div>
+      <button class="modal-close" onclick="closeModal()">✕</button>
+    </div>
+    <div class="modal-sub" id="m-sub"></div>
+    <div class="modal-actions" id="m-actions"></div>
+    <div class="uri-box" id="m-uri"></div>
+    <div class="qr-row">
+      <div class="qr-box"><img id="m-qr-img" alt="二维码" /></div>
+      <div class="deep-list" id="m-deep"></div>
+    </div>
+    <div class="local-box" id="m-local"></div>
+    <div class="modal-hint" id="m-hint"></div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+
+<script>
+/* ================= 全局状态 ================= */
+let allNodes = [];
+let shareLinks = [];
+let viewCountries = [];      // 服务端定向采集的国家或地区
+let page = 1;
+const PAGE_SIZE = 50;
+let sortKey = 'score';
+let sortDir = -1;            // -1 降序
+let isRunning = false;
+
+const POPULAR = [
+  ['HK','🇭🇰','香港'], ['TW','🇹🇼','台湾'], ['JP','🇯🇵','日本'], ['SG','🇸🇬','新加坡'],
+  ['US','🇺🇸','美国'], ['KR','🇰🇷','韩国'], ['DE','🇩🇪','德国'], ['GB','🇬🇧','英国'],
+  ['FR','🇫🇷','法国'], ['NL','🇳🇱','荷兰'], ['RU','🇷🇺','俄罗斯'], ['IN','🇮🇳','印度'],
+  ['TR','🇹🇷','土耳其'], ['BR','🇧🇷','巴西'], ['CA','🇨🇦','加拿大'], ['AU','🇦🇺','澳大利亚'],
+];
+
+/* ================= 工具 ================= */
+const $ = (id) => document.getElementById(id);
+function ccToFlag(cc) {
+  if (!cc || cc.length !== 2 || cc === 'UN') return '🌐';
+  return String.fromCodePoint(...[...cc.toUpperCase()].map(c => 0x1F1E6 + c.charCodeAt(0) - 65));
+}
+function toast(msg, type = 'info') {
+  const icons = {
+    ok: '<svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+    err: '<svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    info: '<svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v.01M12 12v4"/></svg>',
+  };
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.innerHTML = (icons[type] || icons.info) + '<span>' + msg + '</span>';
+  $('toasts').appendChild(el);
+  setTimeout(() => { el.classList.add('hide'); setTimeout(() => el.remove(), 300); }, 3600);
+}
+async function copyText(text, doneMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(doneMsg || '已复制到剪贴板', 'ok');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast(doneMsg || '已复制到剪贴板', 'ok'); }
+    catch { window.prompt('请手动复制：', text); }
+    ta.remove();
+  }
+}
+
+/* ================= Token / 订阅链接 ================= */
+function token() { return $('token').value.trim(); }
+function tokenQ() { const t = token(); return t ? `?token=${encodeURIComponent(t)}` : ''; }
+function authHeaders(extra) {
+  const t = token();
+  return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, extra || {}) : (extra || {});
+}
+function subUrl(fmt) { return `${location.origin}/sub/${fmt}${tokenQ()}`; }
+function onTokenChange() { renderSubUrls(); }
+function renderSubUrls() {
+  const map = { base64: 'url-base64', clash: 'url-clash', singbox: 'url-singbox' };
+  for (const fmt in map) $(map[fmt]).textContent = `/sub/${fmt}` + tokenQ();
+}
+function copySub(fmt) { copyText(subUrl(fmt), `已复制 ${fmt.toUpperCase()} 订阅链接`); }
+function openSub(fmt) { window.open(subUrl(fmt), '_blank'); }
+function copyAllNodeLinks() {
+  const uris = shareLinks.filter(Boolean).join('\n');
+  if (!uris) { toast('暂无可分享节点，请先执行全链路检测', 'err'); return; }
+  copyText(uris, `已复制 ${shareLinks.filter(Boolean).length} 条分享链接（v2rayN「从剪贴板导入批量URL」）`);
+}
+function qrUrl(text, scale) {
+  const q = new URLSearchParams({ text });
+  if (token()) q.set('token', token());
+  if (scale) q.set('scale', String(scale));
+  return `/api/qr?${q.toString()}`;
+}
+
+/* ================= 国家或地区选择 ================= */
+function renderChips() {
+  $('country-chips').innerHTML = POPULAR.map(([cc, flag, name]) => {
+    const on = viewCountries.includes(cc);
+    return `<div class="chip ${on ? 'on' : ''}" onclick="toggleCountry('${cc}')">
+      <span class="fl">${flag}</span>${name}<span style="font-family:var(--mono);font-size:.64rem;opacity:.75">${cc}</span>
+    </div>`;
+  }).join('');
+}
+function toggleCountry(cc) {
+  const i = viewCountries.indexOf(cc);
+  if (i >= 0) viewCountries.splice(i, 1); else viewCountries.push(cc);
+  renderChips();
+}
+function addCustomCountry() {
+  const raw = $('cc-custom').value.trim().toUpperCase();
+  if (!raw) return;
+  let added = 0;
+  for (const part of raw.split(/[,，\s]+/)) {
+    if (part.length === 2 && /^[A-Z]{2}$/.test(part) && !viewCountries.includes(part) && !POPULAR.some(p => p[0] === part)) {
+      POPULAR.push([part, ccToFlag(part), part]); viewCountries.push(part); added++;
+    } else if (part.length === 2 && /^[A-Z]{2}$/.test(part) && !viewCountries.includes(part)) {
+      viewCountries.push(part); added++;
     }
+  }
+  $('cc-custom').value = '';
+  renderChips();
+  if (added) toast(`已添加 ${added} 个国家或地区（共 ${viewCountries.length} 个定向目标）`, 'ok');
+  else toast('请输入有效的两位国别码', 'err');
+}
+function clearCountries() { viewCountries = []; renderChips(); toast('已清空国家或地区选择，下次采集为全部国家或地区', 'info'); }
+function excludeCountries() {
+  const raw = $('cc-exclude').value.trim().toUpperCase();
+  if (!raw) return [];
+  return raw.split(/[,，\s]+/).filter(c => /^[A-Z]{2}$/.test(c));
+}
+function applyViewFilter() {
+  if (!viewCountries.length) { toast('请先选择至少一个国家或地区', 'err'); return; }
+  const set = new Set(viewCountries);
+  $('f-country').value = ''; onFilterChange();
+  // 表格内联过滤：仅显示选中集合（临时标记）
+  viewFilterSet = set;
+  page = 1; renderTable();
+  toast(`视图已筛选为 ${[...set].join(' / ')}（仅影响展示，不影响采集）`, 'ok');
+}
+let viewFilterSet = null;
 
-    function unlockBadges(bits) {
-      const defs = [
-        [1, 'NF', 'tag-ok'], [2, 'D+', 'tag-ok'], [4, 'YT', 'tag-ok'], [8, 'TT', 'tag-ok'],
-        [16, 'GPT', 'tag-ai'], [32, 'CL', 'tag-ai'], [64, 'GM', 'tag-ai']
-      ];
-      return defs.filter(([b]) => (bits & b) !== 0)
-        .map(([, label, cls]) => `<span class="badge ${cls}">${label}</span>`).join('') || '<span style="color:#64748b">-</span>';
+/* ================= 触发采集 ================= */
+function setRunning(r) {
+  isRunning = r;
+  $('status-pill').className = 'status-pill' + (r ? ' running' : '');
+  $('status-text').textContent = r ? '检测中' : '空闲';
+  $('triggerBtn').disabled = r;
+  $('triggerBtn2').disabled = r;
+  $('triggerIcon').classList.toggle('spin', r);
+  $('triggerText').textContent = r ? '检测中…' : '立即执行检测';
+  $('progress-panel').classList.toggle('show', r);
+}
+async function triggerRun() {
+  if (isRunning) return;
+  const body = {};
+  if (viewCountries.length) body.countries = [...viewCountries];
+  const ex = excludeCountries();
+  if (ex.length) body.exclude_countries = ex;
+  const label = viewCountries.length ? `定向（${viewCountries.join(',')}）` : '全量';
+  try {
+    const res = await fetch('/api/trigger', {
+      method: 'POST',
+      headers: authHeaders(body.countries || body.exclude_countries ? { 'Content-Type': 'application/json' } : {}),
+      body: Object.keys(body).length ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 409) { toast('已有检测任务在运行', 'err'); setRunning(true); return; }
+    if (!res.ok) { toast('触发失败: ' + await res.text(), 'err'); return; }
+    setRunning(true);
+    resetStepper();
+    toast(`已触发${label}检测，节点越多耗时越长`, 'ok');
+  } catch (e) { toast('触发失败: ' + e, 'err'); }
+}
+
+/* ================= 进度 ================= */
+let runStartedAt = null;
+function resetStepper() {
+  runStartedAt = Date.now();
+  for (const id of ['step-collect','step-tcp','step-alive','step-verify','step-done']) $(id).className = 'step';
+  $('step-collect').classList.add('active');
+  $('bar-fill').style.width = '0%';
+  $('progress-stage').textContent = '流水线启动…';
+  $('progress-counts').textContent = '';
+}
+function setStep(activeId, doneIds) {
+  for (const id of ['step-collect','step-tcp','step-alive','step-verify','step-done']) {
+    const el = $(id);
+    el.classList.remove('active', 'done');
+    if (doneIds.includes(id)) el.classList.add('done');
+    else if (id === activeId) el.classList.add('active');
+  }
+}
+function onProgress(p) {
+  $('progress-panel').classList.add('show');
+  if (!runStartedAt) runStartedAt = Date.now();
+  const total = p.total || 1;
+  let pct = 4; let active = 'step-collect'; let done = [];
+  if (p.stage === 'L1_done') {
+    pct = Math.max(10, (p.tcp_passed / total) * 60);
+    active = 'step-alive'; done = ['step-collect', 'step-tcp'];
+  } else if (p.stage.startsWith('round_')) {
+    const m = p.stage.match(/round_(\d+)_of_(\d+)/);
+    const cur = m ? +m[1] : 1, tot = m ? +m[2] : 6;
+    pct = 10 + Math.min(84, (cur / tot) * 84);
+    active = 'step-alive'; done = ['step-collect', 'step-tcp'];
+  } else if (p.stage === 'done') {
+    pct = 100; active = 'step-done'; done = ['step-collect','step-tcp','step-alive','step-verify'];
+  } else {
+    pct = 8; active = 'step-tcp'; done = ['step-collect'];
+  }
+  $('bar-fill').style.width = pct + '%';
+  $('progress-stage').textContent = p.stage === 'done' ? '本轮完成 ✓' : `[${p.stage}]`;
+  $('progress-counts').textContent = `总计 ${p.total} ｜ TCP ${p.tcp_passed} ｜ 存活 ${p.alive_passed} ｜ 测速 ${p.speed_passed}`;
+  const secs = Math.round((Date.now() - runStartedAt) / 1000);
+  $('progress-elapsed').textContent = secs > 0 ? `已运行 ${secs}s` : '';
+  setStep(p.stage === 'done' ? null : active, done);
+  if (p.stage === 'done') {
+    setTimeout(() => { setRunning(false); runStartedAt = null; refresh(); toast('检测完成，节点列表已刷新', 'ok'); }, 600);
+  }
+}
+
+/* ================= 表格渲染 ================= */
+function protoOf(item) { return (item.node.protocol && item.node.protocol.type) || '-'; }
+function latencyOf(item) { return item.result.http_latency_ms ?? item.result.tcp_latency_ms ?? null; }
+
+function filteredNodes() {
+  const q = $('f-search').value.trim().toLowerCase();
+  const ccf = $('f-country').value;
+  const pf = $('f-proto').value;
+  const ipf = $('f-iptype').value;
+  const uf = parseInt($('f-unlock').value || '0', 10);
+  let list = allNodes.map((item, idx) => ({ item, idx }));
+  if (viewFilterSet) list = list.filter(({ item }) => viewFilterSet.has((item.result.country_code || 'UN').toUpperCase()));
+  if (q) list = list.filter(({ item }) => {
+    const cc = (item.result.country_code || '').toLowerCase();
+    const name = (item.node.name || '').toLowerCase();
+    const ip = (item.result.exit_ip || '').toLowerCase();
+    return cc.includes(q) || name.includes(q) || ip.includes(q);
+  });
+  if (ccf) list = list.filter(({ item }) => (item.result.country_code || 'UN').toUpperCase() === ccf);
+  if (pf) list = list.filter(({ item }) => protoOf(item) === pf);
+  if (ipf) list = list.filter(({ item }) => item.result.ip_type === ipf);
+  if (uf) list = list.filter(({ item }) => (unlockBits(item.result.unlocks) & uf) !== 0);
+
+  const key = sortKey;
+  const dir = sortDir;
+  const val = (n) => {
+    if (key === 'latency') { const v = latencyOf(n); return v == null ? Number.MAX_SAFE_INTEGER : v; }
+    if (key === 'speed') return n.result.download_mbps ?? -1;
+    if (key === 'score') return n.result.score ?? -1;
+    if (key === 'name') return (n.node.name || '').toLowerCase();
+    return 0;
+  };
+  list.sort((a, b) => {
+    const va = val(a.item), vb = val(b.item);
+    if (va === vb) return 0;
+    return (va > vb ? 1 : -1) * dir;
+  });
+  return list;
+}
+function totalPages() { return Math.max(1, Math.ceil(filteredNodes().length / PAGE_SIZE)); }
+
+/* 解锁位图解析：兼容 API 的字符串序列化（"NETFLIX | OPENAI | ..."）与数字两种形态 */
+function unlockBits(u) {
+  if (u == null) return 0;
+  if (typeof u === 'number') return u;
+  if (typeof u === 'string') {
+    const map = { NETFLIX: 1, DISNEY_PLUS: 2, YOUTUBE_PREM: 4, TIKTOK: 8, OPENAI: 16, CLAUDE: 32, GEMINI: 64, SPOTIFY: 128, PRIME_VIDEO: 256, HBO_MAX: 512 };
+    let bits = 0;
+    for (const k in map) if (u.includes(k)) bits |= map[k];
+    return bits;
+  }
+  return 0;
+}
+
+function latencyCls(v) { return v == null ? '' : v <= 300 ? 'lat-good' : v <= 800 ? 'lat-mid' : 'lat-bad'; }
+function unlockBadges(raw) {
+  const bits = unlockBits(raw);
+  const defs = [[1,'NF','unlock-stream'],[2,'D+','unlock-stream'],[4,'YT','unlock-stream'],[8,'TT','unlock-stream'],
+                [16,'GPT','unlock-ai'],[32,'CL','unlock-ai'],[64,'GM','unlock-ai']];
+  return defs.filter(([b]) => (bits & b) !== 0)
+    .map(([, l, c]) => `<span class="unlock-badge ${c}">${l}</span>`).join('')
+    || '<span style="color:var(--text-faint)">–</span>';
+}
+
+function renderTable() {
+  const rows = filteredNodes();
+  const tp = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  if (page > tp) page = tp;
+  const slice = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const maxSpeed = Math.max(1, ...allNodes.map(n => n.result.download_mbps || 0));
+
+  $('node-rows').innerHTML = slice.length ? slice.map(({ item, idx }) => {
+    const cc = item.result.country_code || 'UN';
+    const proto = protoOf(item);
+    const lat = latencyOf(item);
+    const spd = item.result.download_mbps;
+    const ipt = item.result.ip_type || 'unknown';
+    return `<tr>
+      <td><span class="cc-cell"><span class="flag">${ccToFlag(cc)}</span><span class="code">${cc}</span></span></td>
+      <td><div class="node-name" title="${escapeHtml(item.node.name)}">${escapeHtml(item.node.name)}</div></td>
+      <td><span class="proto-badge proto-${proto}">${proto.toUpperCase()}</span></td>
+      <td class="num ${latencyCls(lat)}">${lat == null ? '–' : lat + ' ms'}</td>
+      <td><div class="speed-cell"><span class="num">${spd != null ? spd.toFixed(1) : '–'}</span><div class="speed-bar"><i style="width:${spd ? Math.min(100, (spd / maxSpeed) * 100) : 0}%"></i></div></div></td>
+      <td><span class="iptype iptype-${ipt}">${ipLabel(ipt)}</span></td>
+      <td>${unlockBadges(item.result.unlocks)}</td>
+      <td><div class="score-cell"><span class="score-num">${(item.result.score ?? 0).toFixed(1)}</span></div></td>
+      <td><div class="row-actions">
+        <button class="act-btn primary" onclick="openNodeShare(${idx})">分享</button>
+        <button class="act-btn" onclick="copyNodeLink(${idx})">复制</button>
+      </div></td>
+    </tr>`;
+  }).join('') : `<tr><td colspan="9" class="empty-row">没有匹配的节点 —— 试试调整筛选条件，或点击右上角「立即执行检测」</td></tr>`;
+
+  $('result-count').textContent = `共 ${rows.length} 个节点（库内 ${allNodes.length}）`;
+  $('page-ind').textContent = `${page} / ${tp}`;
+  $('pg-first').disabled = $('pg-prev').disabled = page <= 1;
+  $('pg-next').disabled = $('pg-last').disabled = page >= tp;
+  for (const k of ['name', 'latency', 'speed', 'score']) {
+    $('arr-' + k).textContent = sortKey === k ? (sortDir === 1 ? '▲' : '▼') : '';
+  }
+  $('table-sub').textContent = `${allNodes.length} 个节点 · ${sortLabel()}`;
+}
+function sortLabel() {
+  const m = { score: '按评分降序', latency: sortDir === 1 ? '按延迟升序' : '按延迟降序', speed: sortDir === 1 ? '按带宽升序' : '按带宽降序', name: sortDir === 1 ? '按名称 A→Z' : '按名称 Z→A' };
+  return m[sortKey] || '';
+}
+function ipLabel(t) {
+  return { residential: '住宅', isp: 'ISP', mobile: '移动', datacenter: '机房', unknown: '未知' }[t] || t;
+}
+function escapeHtml(s) {
+  return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function sortBy(key) {
+  if (sortKey === key) sortDir = -sortDir; else { sortKey = key; sortDir = key === 'latency' || key === 'name' ? 1 : -1; }
+  renderTable();
+}
+function gotoPage(p) {
+  const tp = totalPages();
+  page = Math.min(Math.max(1, p), tp);
+  renderTable();
+}
+function onFilterChange() { viewFilterSet = null; page = 1; renderTable(); }
+
+/* ================= 国家或地区下拉（动态） ================= */
+function renderCountrySelect() {
+  const counts = {};
+  for (const n of allNodes) {
+    const cc = (n.result.country_code || 'UN').toUpperCase();
+    counts[cc] = (counts[cc] || 0) + 1;
+  }
+  const opts = Object.entries(counts).sort((a, b) => b[1] - a[1])
+    .map(([cc, n]) => `<option value="${cc}">${ccToFlag(cc)} ${cc}（${n}）</option>`).join('');
+  $('f-country').innerHTML = '<option value="">全部国家或地区</option>' + opts;
+}
+
+/* ================= 数据刷新 ================= */
+async function refresh() {
+  try {
+    const [stats, nodes, links] = await Promise.all([
+      fetch('/api/stats').then(r => r.json()),
+      fetch('/api/nodes').then(r => r.json()),
+      fetch('/api/share-links').then(r => r.json()),
+    ]);
+    allNodes = nodes || [];
+    shareLinks = links || [];
+    setRunning(!!stats.is_running);
+
+    $('stat-nodes').textContent = allNodes.length;
+    $('stat-res').textContent = allNodes.filter(n => n.result.ip_type === 'residential' || n.result.ip_type === 'isp').length;
+    $('stat-ai').textContent = allNodes.filter(n => (unlockBits(n.result.unlocks) & (16 | 32 | 64)) !== 0).length;
+    const lats = allNodes.map(latencyOf).filter(v => v != null);
+    $('stat-lat').textContent = lats.length ? Math.round(lats.reduce((a, b) => a + b, 0) / lats.length) + ' ms' : '–';
+    const spds = allNodes.map(n => n.result.download_mbps).filter(v => v != null);
+    $('stat-spd').textContent = spds.length ? (spds.reduce((a, b) => a + b, 0) / spds.length).toFixed(1) + ' Mbps' : '–';
+    $('stat-cc').textContent = new Set(allNodes.map(n => (n.result.country_code || 'UN').toUpperCase())).size;
+
+    renderCountrySelect();
+    renderTable();
+    renderHistory();
+  } catch (e) {
+    $('status-text').textContent = '连接失败';
+  }
+}
+
+async function renderHistory() {
+  try {
+    const runs = await fetch('/api/history').then(r => r.json());
+    if (!runs || !runs.length) {
+      $('history-grid').innerHTML = '<div class="hist-card" style="color:var(--text-faint);font-size:.8rem;">暂无历史</div>';
+      return;
     }
+    $('history-grid').innerHTML = runs.slice(0, 8).map(r => {
+      const t = new Date(r.started_at);
+      const mm = String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0') + ' ' +
+                 String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
+      return `<div class="hist-card">
+        <div class="hist-time">RUN #${r.id} · ${mm}</div>
+        <div class="hist-row"><span>采集原始</span><b>${r.collected_count}</b></div>
+        <div class="hist-row"><span>去重唯一</span><b>${r.deduped_count}</b></div>
+        <div class="hist-row"><span>存活发布</span><b class="good">${r.alive_count}</b></div>
+      </div>`;
+    }).join('');
+  } catch { /* 静默 */ }
+}
 
-    function tokenQ() {
-      const token = document.getElementById('token').value.trim();
-      return token ? `?token=${encodeURIComponent(token)}` : '';
-    }
+/* ================= 分享弹窗 ================= */
+function closeModal() { $('modal-mask').classList.remove('show'); }
 
-    function subUrl(fmt) {
-      return `${location.origin}/sub/${fmt}${tokenQ()}`;
-    }
-
-    function updateSubLinks() {
-      document.getElementById('link-clash').href = subUrl('clash');
-      document.getElementById('link-singbox').href = subUrl('singbox');
-      document.getElementById('link-base64').href = subUrl('base64');
-    }
-
-    function qrUrl(text, scale) {
-      const token = document.getElementById('token').value.trim();
-      const q = new URLSearchParams({ text });
-      if (token) q.set('token', token);
-      if (scale) q.set('scale', String(scale));
-      return `/api/qr?${q.toString()}`;
-    }
-
-    async function copyText(text, doneMsg) {
-      try {
-        await navigator.clipboard.writeText(text);
-        document.getElementById('progress-bar').textContent = doneMsg;
-      } catch {
-        prompt('请复制以下内容：', text);
-      }
-    }
-
-    async function copySub(fmt) {
-      await copyText(subUrl(fmt), `已复制订阅链接：${subUrl(fmt)}`);
-    }
-
-    function copyAllNodeLinks() {
-      const uris = shareLinks.filter(Boolean).join('\n');
-      if (!uris) { alert('暂无可分享节点，请先执行全链路检测'); return; }
-      copyText(uris, `已复制 ${shareLinks.filter(Boolean).length} 条 v2ray 分享链接，可在 v2rayN 中「从剪贴板导入批量URL」`);
-    }
-
-    function renderTable() {
-      const q = document.getElementById('f-search').value.trim().toLowerCase();
-      const ipf = document.getElementById('f-iptype').value;
-      const pf = document.getElementById('f-proto').value;
-      const uf = parseInt(document.getElementById('f-unlock').value || '0', 10);
-
-      const withIdx = allNodes.map((item, idx) => ({ item, idx }));
-      const filtered = withIdx.filter(({ item }) => {
-        const cc = (item.result.country_code || 'UN').toLowerCase();
-        const name = (item.node.name || '').toLowerCase();
-        const ip = (item.result.exit_ip || '').toLowerCase();
-        if (q && !cc.includes(q) && !name.includes(q) && !ip.includes(q)) return false;
-        if (ipf && item.result.ip_type !== ipf) return false;
-        if (pf && item.node.protocol.type !== pf) return false;
-        if (uf && ((item.result.unlocks || 0) & uf) === 0) return false;
-        return true;
-      });
-
-      const tbody = document.getElementById('node-rows');
-      tbody.innerHTML = filtered.slice(0, 150).map(({ item, idx }) => {
-        const cc = item.result.country_code || 'UN';
-        const ipCls = (item.result.ip_type === 'residential' || item.result.ip_type === 'isp') ? 'tag-res' : 'tag-dc';
-        const lat = item.result.http_latency_ms ?? item.result.tcp_latency_ms ?? '-';
-        return `
-          <tr>
-            <td>${ccToFlag(cc)} <span class="badge">${cc}</span></td>
-            <td>${item.node.name}</td>
-            <td>${item.node.protocol.type || '-'}</td>
-            <td>${lat}</td>
-            <td>${item.result.download_mbps ? item.result.download_mbps.toFixed(1) : '-'}</td>
-            <td><span class="badge ${ipCls}">${item.result.ip_type}</span></td>
-            <td>${unlockBadges(item.result.unlocks || 0)}</td>
-            <td><strong>${item.result.score.toFixed(1)}</strong></td>
-            <td>
-              <button class="act" onclick="openNodeShare(${idx})">分享</button>
-              <button class="act act-copy" onclick="copyNodeLink(${idx})">复制链接</button>
-            </td>
-          </tr>
-        `;
+function deepLinksForSub() {
+  const enc = encodeURIComponent;
+  return [
+    { name: 'v2rayNG (Android)', desc: '自动添加订阅分组', url: `v2rayng://install-sub?url=${enc(subUrl('base64'))}&name=ProxyForge` },
+    { name: 'Clash Verge / Clash Meta', desc: 'clash:// 一键导入配置', url: `clash://install-config?url=${enc(subUrl('clash'))}&name=ProxyForge` },
+    { name: 'sing-box (SFI / SFM)', desc: '远程配置一键导入', url: `sing-box://import-remote-profile?url=${enc(subUrl('singbox'))}` },
+    { name: 'Hiddify', desc: '订阅一键导入', url: `hiddify://install-config?url=${enc(subUrl('clash'))}&name=ProxyForge` },
+    { name: 'Shadowrocket (iOS)', desc: 'sub:// 一键添加', url: `sub://${btoa(subUrl('clash'))}` },
+  ];
+}
+function renderDeepLinks(links) {
+  $('m-deep').innerHTML = links.map(l => `
+    <a class="deep-item" href="${l.url}">
+      <span class="di-name">${l.name}<small>${l.desc}</small></span>
+      <span class="di-go">一键导入 →</span>
+    </a>`).join('');
+}
+function localDeepLink(key) {
+  const scheme = key === 'hiddify' ? 'hiddify' : 'clash';
+  return `${scheme}://install-config?url=${encodeURIComponent(subUrl('clash'))}&name=ProxyForge`;
+}
+async function renderLocalClients() {
+  const box = $('m-local');
+  if (!box) return;
+  try {
+    const res = await fetch('/api/clients', { headers: authHeaders() });
+    if (!res.ok) throw new Error(await res.text());
+    const report = await res.json();
+    const clients = (report.detected || []).filter(c => ['clash-verge', 'flclash', 'hiddify'].includes(c.key));
+    if (!clients.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="local-title">本机代理软件（已运行 → 直接热载，不重复打开）</div>' +
+      clients.map(c => {
+        const action = c.running
+          ? `<button class="act-btn primary" onclick="importLocalClient('${c.key}', event)">直接导入</button>`
+          : `<a class="act-btn" style="text-decoration:none" href="${localDeepLink(c.key)}">打开并导入</a>`;
+        return `<div class="local-item">
+          <span>${c.name}<small class="${c.running ? 'run-ind' : 'stop-ind'}">${c.running ? '● 已运行' : '○ 未运行'}</small></span>${action}
+        </div>`;
       }).join('');
-    }
+  } catch (e) {
+    box.innerHTML = `<div class="local-title">本机客户端探测失败：${String(e.message || e)}</div>`;
+  }
+}
+async function importLocalClient(key, ev) {
+  const btn = ev && ev.target;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(`/api/import-client?key=${encodeURIComponent(key)}`, { method: 'POST', headers: authHeaders() });
+    const text = await res.text();
+    if (!res.ok) { toast('导入失败: ' + text, 'err'); return; }
+    let msg = text;
+    try {
+      const report = JSON.parse(text);
+      const c = (report.detected || []).find(x => x.key === key) || (report.detected || [])[0];
+      if (c) msg = c.applied || c.skipped || text;
+    } catch {}
+    toast(msg, 'ok');
+  } catch (e) { toast('导入失败: ' + e, 'err'); }
+  renderLocalClients();
+}
+function openSubQr() {
+  $('m-title').textContent = '订阅二维码 · 一键导入';
+  $('m-sub').textContent = '手机等代理软件直接扫码导入（跨设备访问请把 127.0.0.1 换成本机局域网 IP）';
+  $('m-actions').innerHTML = `
+    <button class="btn-soft" onclick="copyText(subUrl('base64'),'已复制 Base64 订阅链接')">复制 Base64 订阅</button>
+    <button class="btn-soft" onclick="copyText(subUrl('clash'),'已复制 Clash 订阅链接')">复制 Clash 订阅</button>`;
+  $('m-uri').textContent = subUrl('base64');
+  $('m-qr-img').src = qrUrl(subUrl('base64'), 8);
+  renderDeepLinks(deepLinksForSub());
+  renderLocalClients();
+  $('m-hint').innerHTML =
+    'v2rayN / v2rayNG「订阅分组 → URL」粘贴 Base64 订阅即可自动更新；<br>' +
+    '本机已运行的 Clash Verge / FlClash / Hiddify 用上方「直接导入」，未运行时用 clash:// / hiddify:// 链接拉起。';
+  $('modal-mask').classList.add('show');
+}
+function openNodeShare(idx) {
+  const uri = shareLinks[idx];
+  const node = allNodes[idx];
+  if (!uri) { toast('该节点协议暂不支持生成分享链接', 'err'); return; }
+  const cc = node.result.country_code || 'UN';
+  $('m-title').textContent = `${ccToFlag(cc)} ${node.node.name}`;
+  $('m-sub').textContent =
+    `${protoOf(node).toUpperCase()} · ${node.result.exit_ip || '未知出口'} · 评分 ${(node.result.score ?? 0).toFixed(1)}`;
+  $('m-actions').innerHTML = `<button class="btn-soft" onclick="copyNodeLink(${idx})">复制分享链接</button>`;
+  $('m-uri').textContent = uri;
+  $('m-qr-img').src = qrUrl(uri, 8);
+  renderDeepLinks(deepLinksForSub());
+  $('m-local').innerHTML = '';
+  $('m-hint').innerHTML =
+    '代理软件端内「扫二维码」扫描左侧二维码即可导入该节点；<br>右侧按钮为整库订阅一键导入入口。';
+  $('modal-mask').classList.add('show');
+}
+function copyNodeLink(idx) {
+  const uri = shareLinks[idx];
+  if (!uri) { toast('该节点协议暂不支持生成分享链接', 'err'); return; }
+  copyText(uri, '已复制节点分享链接（代理软件中「从剪贴板导入」）');
+}
 
-    /* ---------- 弹窗 ---------- */
+/* ================= WebSocket ================= */
+function connectWs() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/ws/progress`);
+  ws.onmessage = (e) => {
+    try { onProgress(JSON.parse(e.data)); } catch {}
+  };
+  ws.onclose = () => setTimeout(connectWs, 4000);
+  ws.onerror = () => ws.close();
+}
 
-    function closeModal() { document.getElementById('modal-mask').classList.remove('show'); }
-
-    function bindQr(text) {
-      document.getElementById('m-qr-img').src = qrUrl(text, 8);
-    }
-
-    // 一键导入深链清单（订阅 URL 级）
-    function deepLinksForSub() {
-      const base64Sub = subUrl('base64');
-      const clashSub = subUrl('clash');
-      const singboxSub = subUrl('singbox');
-      const enc = encodeURIComponent;
-      return [
-        { name: 'v2rayNG (Android)', desc: '自动添加订阅分组', url: `v2rayng://install-sub?url=${enc(base64Sub)}&name=ProxyForge` },
-        { name: 'Clash Verge / Clash Meta (桌面 & Android)', desc: 'clash:// 一键导入配置', url: `clash://install-config?url=${enc(clashSub)}&name=ProxyForge` },
-        { name: 'sing-box (SFI / SFM)', desc: '远程配置一键导入', url: `sing-box://import-remote-profile?url=${enc(singboxSub)}` },
-        { name: 'Hiddify', desc: '订阅一键导入', url: `hiddify://install-config?url=${enc(clashSub)}&name=ProxyForge` },
-        { name: 'Shadowrocket (iOS)', desc: 'sub:// 一键添加', url: `sub://${btoa(clashSub)}` }
-      ];
-    }
-
-    function renderDeepLinks(links) {
-      document.getElementById('m-deep').innerHTML = links.map(l => `
-        <a class="deep" href="${l.url}" onclick="return clickDeep(this,event)">
-          <span>${l.name}<small>${l.desc}</small></span>
-          <span class="arr">→ 一键导入</span>
-        </a>
-      `).join('');
-    }
-
-    function clickDeep(el, ev) {
-      // 桌面浏览器没有注册该 scheme 时静默失败，这里不阻断默认跳转
-      return true;
-    }
-
-    /* ---------- 本机代理软件：已运行直接导入，未运行才拉起 ---------- */
-
-    function authHeaders() {
-      const token = document.getElementById('token').value.trim();
-      return token ? { 'Authorization': 'Bearer ' + token } : {};
-    }
-
-    function localDeepLink(key) {
-      const scheme = key === 'hiddify' ? 'hiddify' : 'clash';
-      return `${scheme}://install-config?url=${encodeURIComponent(subUrl('clash'))}&name=ProxyForge`;
-    }
-
-    async function renderLocalClients() {
-      const box = document.getElementById('m-local');
-      if (!box) return;
-      try {
-        const res = await fetch('/api/clients', { headers: authHeaders() });
-        if (!res.ok) throw new Error(await res.text());
-        const report = await res.json();
-        const clients = (report.detected || []).filter(c => ['clash-verge', 'flclash', 'hiddify'].includes(c.key));
-        if (!clients.length) { box.innerHTML = ''; return; }
-        box.innerHTML = '<div class="lc-title">本机代理软件（已运行 → 直接导入配置，不重复打开）</div>' +
-          clients.map(c => {
-            const action = c.running
-              ? `<button class="act" onclick="importLocalClient('${c.key}', event)">直接导入</button>`
-              : `<a class="act act-copy" style="text-decoration:none" href="${localDeepLink(c.key)}">打开并导入</a>`;
-            return `<div class="lc-item"><span>${c.name}<small class="${c.running ? 'lc-run' : 'lc-stop'}">${c.running ? '● 已运行' : '○ 未运行'}</small></span>${action}</div>`;
-          }).join('');
-      } catch (e) {
-        box.innerHTML = `<div class="lc-title">本机客户端探测失败：${String(e.message || e)}</div>`;
-      }
-    }
-
-    async function importLocalClient(key, ev) {
-      const btn = ev && ev.target;
-      if (btn) btn.disabled = true;
-      try {
-        const res = await fetch(`/api/import-client?key=${encodeURIComponent(key)}`, { method: 'POST', headers: authHeaders() });
-        const text = await res.text();
-        if (!res.ok) { alert('导入失败: ' + text); return; }
-        let msg = text;
-        try {
-          const report = JSON.parse(text);
-          const c = (report.detected || []).find(x => x.key === key) || (report.detected || [])[0];
-          if (c) msg = c.applied || c.skipped || text;
-        } catch {}
-        document.getElementById('progress-bar').textContent = msg;
-        alert(msg);
-      } catch (e) {
-        alert('导入失败: ' + e);
-      }
-      renderLocalClients();
-    }
-
-    function openSubQr() {
-      document.getElementById('m-title').textContent = '订阅二维码 / 一键导入';
-      document.getElementById('m-sub').textContent = '手机等代理软件直接扫码或点击导入（跨设备访问请把 127.0.0.1 换成本机局域网 IP）';
-      const base64Sub = subUrl('base64');
-      document.getElementById('m-actions').innerHTML = `
-        <button class="act act-copy" onclick="copyText(subUrl('base64'),'已复制 Base64 订阅链接')">复制 Base64 订阅 (v2ray 系)</button>
-        <button class="act act-copy" onclick="copyText(subUrl('clash'),'已复制 Clash 订阅链接')">复制 Clash 订阅</button>
-      `;
-      document.getElementById('m-uri').textContent = base64Sub;
-      bindQr(base64Sub);
-      renderDeepLinks(deepLinksForSub());
-      renderLocalClients();
-      document.getElementById('m-hint').innerHTML =
-        'v2rayN/v2rayNG「订阅分组 → URL」粘贴 Base64 订阅即可自动更新；<br>本机已运行的 Clash Verge / FlClash / Hiddify 用上方「直接导入」，未运行时用 clash:// / hiddify:// 链接拉起。';
-      document.getElementById('modal-mask').classList.add('show');
-    }
-
-    function openNodeShare(idx) {
-      const uri = shareLinks[idx];
-      const node = allNodes[idx];
-      if (!uri) { alert('该节点协议暂不支持生成分享链接'); return; }
-      const cc = node.result.country_code || 'UN';
-      document.getElementById('m-title').textContent = `${ccToFlag(cc)} ${node.node.name}`;
-      document.getElementById('m-sub').textContent =
-        `${node.node.protocol.type.toUpperCase()} · ${node.result.exit_ip || '未知出口'} · ${node.result.score.toFixed(1)} 分`;
-      document.getElementById('m-actions').innerHTML = `
-        <button class="act act-copy" onclick="copyNodeLink(${idx})">复制分享链接</button>
-      `;
-      document.getElementById('m-uri').textContent = uri;
-      bindQr(uri);
-      // 单节点：扫码导入即用；深链区展示全部节点订阅入口
-      renderDeepLinks(deepLinksForSub());
-      document.getElementById('m-local').innerHTML = '';
-      document.getElementById('m-hint').innerHTML =
-        'v2rayNG / Clash / Shadowrocket 端内「扫二维码」扫描左侧二维码即可导入该节点；<br>右侧按钮为整库订阅一键导入入口。';
-      document.getElementById('modal-mask').classList.add('show');
-    }
-
-    function copyNodeLink(idx) {
-      const uri = shareLinks[idx];
-      if (!uri) { alert('该节点协议暂不支持生成分享链接'); return; }
-      copyText(uri, '已复制节点分享链接，可在代理软件中「从剪贴板导入」');
-    }
-
-    async function refresh() {
-      const [stats, nodes, links] = await Promise.all([
-        fetch('/api/stats').then(r => r.json()),
-        fetch('/api/nodes').then(r => r.json()),
-        fetch('/api/share-links').then(r => r.json())
-      ]);
-      allNodes = nodes;
-      shareLinks = links;
-      document.getElementById('stat-nodes').textContent = stats.node_count;
-      document.getElementById('stat-res').textContent = nodes.filter(n => n.result.ip_type === 'residential' || n.result.ip_type === 'isp').length;
-      document.getElementById('stat-ai').textContent = nodes.filter(n => ((n.result.unlocks || 0) & (16 | 32 | 64)) !== 0).length;
-      document.getElementById('stat-status').textContent = stats.is_running ? '检测中' : '空闲';
-      document.getElementById('triggerBtn').disabled = stats.is_running;
-      renderTable();
-    }
-
-    async function triggerRun() {
-      const token = document.getElementById('token').value.trim();
-      const headers = token ? { 'Authorization': 'Bearer ' + token } : {};
-      const res = await fetch('/api/trigger', { method: 'POST', headers });
-      if (!res.ok) alert('触发失败: ' + await res.text());
-      refresh();
-    }
-
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws/progress`);
-    ws.onmessage = (e) => {
-      const p = JSON.parse(e.data);
-      document.getElementById('progress-bar').textContent =
-        `实时进度 [${p.stage}]：总计 ${p.total} | TCP通过 ${p.tcp_passed} | 活性通过 ${p.alive_passed} | 测速通过 ${p.speed_passed}`;
-      if (p.stage === 'done') refresh();
-    };
-
-    updateSubLinks();
-    refresh();
-    setInterval(refresh, 15000);
-  </script>
+/* ================= 启动 ================= */
+renderChips();
+renderSubUrls();
+refresh();
+setInterval(refresh, 5000);
+connectWs();
+</script>
 </body>
 </html>

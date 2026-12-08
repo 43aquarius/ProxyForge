@@ -8,7 +8,7 @@ use pf_collector::{
     TelegramCollector, WebFuzzCollector,
 };
 use pf_converter::{Base64Converter, ClashConverter, SingBoxConverter};
-use pf_core::config::{CollectorConfig, OutputProfile};
+use pf_core::config::{CollectorConfig, FilterConfig, OutputProfile};
 use pf_core::{
     AppConfig, CheckedNode, Collector, Converter, CoreError, CoreResult, NodeFingerprint,
     NodeIR, Parser, RawPayload, CheckStage,
@@ -85,6 +85,82 @@ pub struct RunReport {
     /// G7: clash 产物是否通过 mihomo -t 整配置硬校验（无 clash 输出或校验失败为 None/false）
     #[serde(default)]
     pub clash_config_verified: Option<bool>,
+    /// v0.7.0 国家过滤：本轮生效的仅保留国列表（空 = 未启用）
+    #[serde(default)]
+    pub country_filter: Vec<String>,
+    /// v0.7.0 国家过滤：被过滤掉的节点数
+    #[serde(default)]
+    pub country_filtered_out: usize,
+    /// v0.7.0 防自动删除：从 SQLite 保留合并进本轮发布集的历史节点数
+    #[serde(default)]
+    pub retained_nodes: usize,
+}
+
+/// v0.7.0 国家过滤器：include 非空时仅保留命中国家（未知国 UN 视为不命中）；exclude 优先。
+#[derive(Debug, Clone, Default)]
+pub struct CountryFilter {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+impl CountryFilter {
+    /// 解析国别码列表：逗号/空格分隔，统一大写，去重，仅保留两位字母
+    pub fn parse(include: &[String], exclude: &[String]) -> Self {
+        Self {
+            include: normalize_codes(include),
+            exclude: normalize_codes(exclude),
+        }
+    }
+
+    pub fn from_config(cfg: &FilterConfig) -> Self {
+        Self::parse(&cfg.include_countries, &cfg.exclude_countries)
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.include.is_empty() || !self.exclude.is_empty()
+    }
+
+    /// 单节点匹配（大小写不敏感；未知国 None/UN 在 include 非空时判不命中）
+    pub fn matches(&self, country_code: Option<&str>) -> bool {
+        let cc = country_code
+            .map(|c| c.trim().to_uppercase())
+            .filter(|c| c.len() == 2 && c.chars().all(|ch| ch.is_ascii_alphabetic()))
+            .unwrap_or_else(|| "UN".to_string());
+        if self.exclude.iter().any(|e| *e == cc) {
+            return false;
+        }
+        if self.include.is_empty() {
+            return true;
+        }
+        self.include.iter().any(|i| *i == cc)
+    }
+
+    /// 拆分 (保留节点, 被过滤节点)
+    pub fn split(self, nodes: Vec<CheckedNode>) -> (Vec<CheckedNode>, Vec<CheckedNode>) {
+        let mut keep = Vec::new();
+        let mut drop = Vec::new();
+        for n in nodes {
+            if self.matches(n.result.country_code.as_deref()) {
+                keep.push(n);
+            } else {
+                drop.push(n);
+            }
+        }
+        (keep, drop)
+    }
+}
+
+fn normalize_codes(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        for part in item.split(&[',', ' ', ';']) {
+            let code = part.trim().to_uppercase();
+            if code.len() == 2 && code.chars().all(|c| c.is_ascii_alphabetic()) && !out.contains(&code) {
+                out.push(code);
+            }
+        }
+    }
+    out
 }
 
 pub struct Engine {
@@ -116,6 +192,27 @@ impl Engine {
     }
 
     pub async fn run_once(&self) -> CoreResult<(RunReport, Vec<CheckedNode>)> {
+        self.run_once_inner(None).await
+    }
+
+    /// v0.7.0：带运行期国家过滤覆盖的全链路（None = 用 config.filter；
+    /// Some(空) 显式关闭过滤，优先级：运行参数 > 配置文件）
+    pub async fn run_once_with_filter(
+        &self,
+        run_filter: Option<CountryFilter>,
+    ) -> CoreResult<(RunReport, Vec<CheckedNode>)> {
+        self.run_once_inner(run_filter.as_ref()).await
+    }
+
+    async fn run_once_inner(
+        &self,
+        run_filter: Option<&CountryFilter>,
+    ) -> CoreResult<(RunReport, Vec<CheckedNode>)> {
+        // v0.7.0：本轮生效的国家过滤（运行参数覆盖配置文件）
+        let effective_filter = run_filter
+            .cloned()
+            .unwrap_or_else(|| CountryFilter::from_config(&self.config.filter));
+
         let started_at = Utc::now();
         // G5: 防并发锁（未配置时零开销；被占用时返回 Busy，CLI 约定退出码 4）
         let _lock_guard = RunLock::acquire(
@@ -214,11 +311,60 @@ impl Engine {
         let t_check_end = Utc::now();
         let check_secs = round2((t_check_end - t_check_start).num_milliseconds() as f64 / 1000.0);
 
+        // v0.7.0 国家过滤：GeoIP 定国后硬筛，只保留命中国家的节点
+        let mut country_filtered_out = 0usize;
+        if effective_filter.is_active() {
+            let before = checked_nodes.len();
+            let (kept, dropped) = effective_filter.clone().split(checked_nodes);
+            checked_nodes = kept;
+            country_filtered_out = dropped.len();
+            info!(
+                include = ?effective_filter.include,
+                exclude = ?effective_filter.exclude,
+                kept = before - dropped.len(),
+                dropped = dropped.len(),
+                "country filter applied"
+            );
+        }
+
         // 4. 发布前 sing-box check 整配置校验 + 持久化 + 多端发布
         let t_pub_start = Utc::now();
         if !checked_nodes.is_empty() {
             checked_nodes = self.verify_and_clean_before_publish(checked_nodes).await;
         }
+
+        // v0.7.0 防自动删除：近 N 天验证通过的历史节点直接并入发布集（不再随单轮波动消失）
+        let mut retained_nodes = 0usize;
+        if let Some(store) = &self.store {
+            let eng = &self.config.engine;
+            if eng.retain_days > 0 {
+                let exclude: Vec<NodeFingerprint> =
+                    checked_nodes.iter().map(|n| n.node.fingerprint).collect();
+                match store
+                    .load_recent_verified(eng.retain_days, eng.retain_max_nodes, &exclude)
+                    .await
+                {
+                    Ok(extra) if !extra.is_empty() => {
+                        // 历史节点同样受国家过滤约束
+                        let extra = if effective_filter.is_active() {
+                            effective_filter.clone().split(extra).0
+                        } else {
+                            extra
+                        };
+                        retained_nodes = extra.len();
+                        info!(
+                            retained = retained_nodes,
+                            within_days = eng.retain_days,
+                            "merged recently-verified historical nodes into publish set"
+                        );
+                        checked_nodes.extend(extra);
+                    }
+                    Ok(_) => {}
+                    Err(e) => warn!(error = %e, "retention merge query failed"),
+                }
+            }
+        }
+
         let final_count = checked_nodes.len();
 
         if let Some(store) = &self.store {
@@ -312,6 +458,9 @@ impl Engine {
             published_files,
             library_nodes,
             clash_config_verified,
+            country_filter: effective_filter.include.clone(),
+            country_filtered_out,
+            retained_nodes,
         };
 
         // G6: 战报落盘 + 心跳追加（对齐军火库会话 last-run.json / heartbeat 语义）
@@ -1092,6 +1241,67 @@ fn build_collectors(configs: &[CollectorConfig], proxy_url: Option<&str>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn country_filter_parse_and_match() {
+        let f = CountryFilter::parse(
+            &["sg, us".to_string(), "JP".to_string()],
+            &["ir ru".to_string()],
+        );
+        assert_eq!(f.include, vec!["SG", "US", "JP"]);
+        assert_eq!(f.exclude, vec!["IR", "RU"]);
+        assert!(f.is_active());
+        assert!(f.matches(Some("sg")));
+        assert!(f.matches(Some("US")));
+        assert!(!f.matches(Some("IR")));
+        // include 非空时未知国不命中
+        assert!(!f.matches(None));
+        assert!(!f.matches(Some("UN")));
+        assert!(!f.matches(Some("xx")));
+    }
+
+    #[test]
+    fn country_filter_empty_means_all() {
+        let f = CountryFilter::default();
+        assert!(!f.is_active());
+        assert!(f.matches(None));
+        assert!(f.matches(Some("DE")));
+    }
+
+    #[test]
+    fn country_filter_exclude_only() {
+        let f = CountryFilter::parse(&[], &["cn".to_string()]);
+        assert!(f.is_active());
+        assert!(!f.matches(Some("CN")));
+        assert!(!f.matches(Some("cn")));
+        assert!(f.matches(Some("SG")));
+        assert!(f.matches(None)); // 未设 include，未知国保留
+    }
+
+    #[test]
+    fn country_filter_split_partitions() {
+        let mk = |cc: Option<&str>| {
+            let node = NodeIR {
+                name: "n".into(),
+                source: "t".into(),
+                server: "1.1.1.1".into(),
+                port: 443,
+                fingerprint: [0u8; 32],
+                protocol: pf_core::Protocol::Trojan { password: "x".into() },
+                tls: None,
+                transport: None,
+            };
+            let mut cn = CheckedNode::new(std::sync::Arc::new(node));
+            cn.result.country_code = cc.map(|c| c.to_string());
+            cn
+        };
+        let nodes = vec![mk(Some("SG")), mk(Some("US")), mk(None), mk(Some("HK"))];
+        let f = CountryFilter::parse(&["SG,HK".to_string()], &[]);
+        let (keep, drop) = f.split(nodes);
+        assert_eq!(keep.len(), 2);
+        assert_eq!(drop.len(), 2);
+        assert!(keep.iter().all(|n| ["SG", "HK"].contains(&n.result.country_code.as_deref().unwrap())));
+    }
 
     #[test]
     fn extract_mihomo_bad_proxy_index_formats() {

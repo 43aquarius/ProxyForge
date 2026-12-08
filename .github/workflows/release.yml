@@ -69,25 +69,26 @@ jobs:
           #    首次运行自动生成 config.toml 并启动 http://127.0.0.1:7210
           #    （浏览器自动打开控制台；无桌面环境用: ./proxyforge serve --no-open）
           # 2. 控制台内点「立即执行全链路检测」，等 2 分钟出节点
-          # 3. 每行节点「分享」= 链接+二维码+一键导入；「订阅二维码」扫码即用
+          #    首次检测会自动探测本机已有的 mihomo / sing-box 内核
+          #    （Clash Verge / FlClash / Hiddify 等自带），没有则自动下载
+          # 3. 控制台「定向采集」可只搜集指定国家或地区的节点
+          # 4. 每行节点「分享」= 链接+二维码+一键导入；「订阅二维码」扫码即用
           #    本机已运行的 Clash Verge / FlClash / Hiddify 会显示「直接导入」，不重复打开
           #
           # 常用命令：
           #   ./proxyforge            # 双击即用（serve + 自动开浏览器）
           #   ./proxyforge run        # 一次性全链路（CI/cron）
+          #   ./proxyforge run --country SG,US   # 只保留新加坡/美国节点
           #   ./proxyforge deploy     # 探测本机代理软件并打印导入计划
           #   ./proxyforge deploy --apply  # 已运行客户端直接热载配置；未运行才拉起
           #   ./proxyforge ingest ./xxx.yaml   # 吸收外部订阅
+          #
+          # 内核说明（v0.7.0 起 release 不再捆绑内核）：
+          #   检测到本机已有内核 → 直接复用；否则自动下载到 ./data/kernels/
           TXT
 
-          # v0.4.0 双内核：同时预置 sing-box 与 mihomo sidecar
-          SB_ARCH="amd64"; MH_ARCH="amd64"
-          [ "${{ matrix.platform }}" = "linux-aarch64" ] && SB_ARCH="arm64" && MH_ARCH="arm64"
-          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-linux-${SB_ARCH}.tar.gz" | tar -xz -C /tmp
-          cp /tmp/sing-box-*/sing-box "$DIR/"
-          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-linux-${MH_ARCH}-v1.19.13.gz" -o /tmp/mihomo.gz
-          gunzip -c /tmp/mihomo.gz > "$DIR/mihomo"
-          chmod +x "$DIR/mihomo" "$DIR/proxyforge"
+          # v0.7.0：内核不再捆绑进包（自动探测本机已有内核 / 自动下载）
+          chmod +x "$DIR/proxyforge"
           tar -czf "proxyforge-${{ matrix.platform }}.tar.gz" "$DIR"
           ls -la
 
@@ -113,46 +114,34 @@ jobs:
           # U1 双击即用：不预置 config.toml，首次双击 proxyforge.exe 自动生成
           Get-ChildItem $DIR
 
-      - name: Win-fetch sing-box sidecar
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $tmp = $env:RUNNER_TEMP
-          curl.exe -fsSL -o "$tmp\sb.zip" "https://github.com/SagerNet/sing-box/releases/download/v1.10.1/sing-box-1.10.1-windows-amd64.zip"
-          Expand-Archive -Path "$tmp\sb.zip" -DestinationPath "$tmp\sbx" -Force
-          Copy-Item (Get-ChildItem -Recurse "$tmp\sbx" -Filter "sing-box.exe" | Select-Object -First 1).FullName "proxyforge-windows-x86_64\"
-
-      - name: Win-fetch mihomo sidecar
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $tmp = $env:RUNNER_TEMP
-          curl.exe -fsSL -o "$tmp\mh.zip" "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.13/mihomo-windows-amd64-v1.19.13.zip"
-          Expand-Archive -Path "$tmp\mh.zip" -DestinationPath "$tmp\mhx" -Force
-          # 注意：zip 内是 mihomo-windows-amd64.exe，需统一重命名为 mihomo.exe
-          Copy-Item (Get-ChildItem -Recurse "$tmp\mhx" -Filter "*.exe" | Select-Object -First 1).FullName "proxyforge-windows-x86_64\mihomo.exe"
-
       - name: Win-write readme and compress
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $DIR = "proxyforge-windows-x86_64"
-          # v0.6.1：双击即用后 run.bat / serve.bat 已无必要，包内只留使用说明
+          # v0.7.0：内核不再捆绑进包（自动探测本机已有内核 / 自动下载）
           Set-Content -Path "$DIR\使用说明.txt" -Encoding utf8 -Value @"
           # 双击即用（推荐）
           # 1. 直接双击 proxyforge.exe
           #    首次运行自动生成 config.toml 并启动 http://127.0.0.1:7210
           #    （浏览器自动打开控制台）
           # 2. 控制台内点「立即执行全链路检测」，等 2 分钟出节点
-          # 3. 每行节点「分享」= 链接+二维码+一键导入；「订阅二维码」扫码即用
+          #    首次检测会自动探测本机已有的 mihomo / sing-box 内核
+          #    （Clash Verge / FlClash / Hiddify 等自带），没有则自动下载
+          # 3. 控制台「定向采集」可只搜集指定国家或地区的节点
+          # 4. 每行节点「分享」= 链接+二维码+一键导入；「订阅二维码」扫码即用
           #    本机已运行的 Clash Verge / FlClash / Hiddify 会显示「直接导入」，不重复打开
           #
           # 常用命令（在解压目录打开 cmd / PowerShell）：
           #   proxyforge.exe            # 双击即用（serve + 自动开浏览器）
           #   proxyforge.exe run        # 一次性全链路（CI/cron）
+          #   proxyforge.exe run --country SG,US   # 只保留新加坡/美国节点
           #   proxyforge.exe deploy     # 探测本机代理软件并打印导入计划
           #   proxyforge.exe deploy --apply  # 已运行客户端直接热载配置；未运行才拉起
           #   proxyforge.exe ingest .\xxx.yaml   # 吸收外部订阅
+          #
+          # 内核说明（v0.7.0 起 release 不再捆绑内核）：
+          #   检测到本机已有内核 → 直接复用；否则自动下载到 .\data\kernels\
           "@
           Compress-Archive -Path $DIR -DestinationPath "proxyforge-windows-x86_64.zip"
           Get-ChildItem
