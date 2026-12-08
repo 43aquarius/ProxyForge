@@ -2,6 +2,7 @@ pub mod config;
 pub mod error;
 pub mod kernel;
 pub mod model;
+pub mod proxy;
 pub mod traits;
 
 pub use config::AppConfig;

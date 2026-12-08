@@ -1,12 +1,14 @@
 //! 内核解析与自动供给（mihomo / sing-box）。
 //!
-//! 解析优先级（v0.7.0，对齐"检测本机已有内核、release 不再捆绑"）：
+//! 解析优先级（v0.7.1，release 重新捆绑内核 + 本机已有则去重）：
 //! 1. 配置显式路径（存在即用）
 //! 2. PATH 中的裸命令名
 //! 3. 本机已装代理软件携带的内核（Clash Verge / FlClash / Hiddify / v2rayN 等，
-//!    关键词引导的有界目录扫描，不整盘遍历）
-//! 4. 本地缓存目录（默认 ./data/kernels，上次自动下载的产物）
-//! 5. 自动下载（GitHub Releases 最新版，直连失败自动走 ghfast.top 镜像；
+//!    关键词引导的有界目录扫描，不整盘遍历）——命中后自动删除包内捆绑内核与
+//!    ./data/kernels 缓存副本，防止重复占盘
+//! 4. 包内捆绑内核（与可执行文件同目录的 mihomo / sing-box，release 随包附带）
+//! 5. 本地缓存目录（默认 ./data/kernels，上次自动下载的产物）
+//! 6. 自动下载（GitHub Releases 最新版，直连失败自动走 ghfast.top 镜像；
 //!    支持 .gz / .zip / .tar.gz 自动解压，下载后执行 version 冒烟）
 //!
 //! 全部失败时返回 None，调用方走既有的优雅降级路径（跳过双内核复验等）。
@@ -86,11 +88,11 @@ impl KernelKind {
 #[derive(Debug, Clone, Serialize)]
 pub struct ResolvedKernel {
     pub path: String,
-    /// configured / path / device / cache / downloaded
+    /// configured / path / device / bundled / cache / downloaded
     pub source: &'static str,
 }
 
-/// 完整解析入口：配置路径 → PATH → 本机扫描 → 缓存 → 自动下载。
+/// 完整解析入口：配置路径 → PATH → 本机扫描 → 包内捆绑 → 缓存 → 自动下载。
 /// `allow_download = false` 时跳过下载（validate / ingest --no-verify 等不需要内核的命令）。
 pub async fn ensure_kernel(
     kind: KernelKind,
@@ -127,13 +129,28 @@ pub async fn ensure_kernel(
             bin = %hit.display(),
             "kernel resolved from locally installed proxy software"
         );
+        // v0.7.1：本机已有内核 → 删除包内捆绑副本与下载缓存，防止重复占盘
+        remove_redundant_kernels(kind, bundled_kernel_path(kind), cache_dir);
         return Some(ResolvedKernel {
             path: hit.to_string_lossy().into_owned(),
             source: "device",
         });
     }
 
-    // 4. 本地缓存（上次自动下载的产物）
+    // 4. 包内捆绑内核（release 随包附带，与可执行文件同目录）
+    if let Some(bundled) = bundled_kernel_path(kind) {
+        info!(
+            kernel = kind.label(),
+            bin = %bundled.display(),
+            "kernel resolved from bundled sidecar"
+        );
+        return Some(ResolvedKernel {
+            path: bundled.to_string_lossy().into_owned(),
+            source: "bundled",
+        });
+    }
+
+    // 5. 本地缓存（上次自动下载的产物）
     let cache_hit = cache_dir.join(kind.canonical_name());
     if cache_hit.is_file() {
         info!(
@@ -147,7 +164,7 @@ pub async fn ensure_kernel(
         });
     }
 
-    // 5. 自动下载（仅对需要内核的命令启用；网络不通时快速失败）
+    // 6. 自动下载（仅对需要内核的命令启用；网络不通时快速失败）
     if !allow_download {
         warn!(
             kernel = kind.label(),
@@ -249,15 +266,46 @@ fn scan_roots() -> Vec<PathBuf> {
         push_home(&mut roots, ".config");
     }
 
-    // 可执行文件同目录（解压发行包直接运行的场景）
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-        }
-    }
+    // 可执行文件同目录不再纳入本机扫描（v0.7.1 起该位置专用于包内捆绑内核，
+    // 由 bundled_kernel_path 单独识别，避免与 device 来源混淆）
 
     roots.retain(|p| p.is_dir());
     roots
+}
+
+/// 包内捆绑内核路径：与可执行文件同目录的 mihomo / sing-box（release 随包附带）
+pub fn bundled_kernel_path(kind: KernelKind) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let candidate = dir.join(kind.canonical_name());
+    candidate.is_file().then_some(candidate)
+}
+
+/// v0.7.1 去重：本机已检测到可用内核时，删除包内捆绑副本与下载缓存副本
+fn remove_redundant_kernels(kind: KernelKind, bundled: Option<PathBuf>, cache_dir: &Path) {
+    let mut victims: Vec<PathBuf> = Vec::new();
+    if let Some(bundled) = bundled {
+        victims.push(bundled);
+    }
+    let cached = cache_dir.join(kind.canonical_name());
+    if cached.is_file() {
+        victims.push(cached);
+    }
+    for path in victims {
+        match std::fs::remove_file(&path) {
+            Ok(()) => info!(
+                kernel = kind.label(),
+                removed = %path.display(),
+                "redundant kernel copy removed (local kernel takes precedence)"
+            ),
+            Err(e) => warn!(
+                kernel = kind.label(),
+                path = %path.display(),
+                error = %e,
+                "failed to remove redundant kernel copy"
+            ),
+        }
+    }
 }
 
 /// 目录名关键词：命中才继续下钻（避免遍历整个 Program Files / Application Support）
@@ -739,5 +787,40 @@ mod tests {
         } else {
             assert_eq!(KernelKind::SingBox.canonical_name(), "sing-box");
         }
+    }
+
+    /// v0.7.1：本机已有内核时，捆绑副本与缓存副本都应被删除（防重复占盘）
+    #[cfg(unix)]
+    #[test]
+    fn device_kernel_removes_bundled_and_cache_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundled = tmp.path().join("mihomo");
+        fs::write(&bundled, b"fake bundled mihomo").unwrap();
+        let cache_dir = tmp.path().join("data").join("kernels");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let cached = cache_dir.join("mihomo");
+        fs::write(&cached, b"fake cached mihomo").unwrap();
+
+        remove_redundant_kernels(KernelKind::Mihomo, Some(bundled.clone()), &cache_dir);
+
+        assert!(!bundled.exists(), "bundled copy should be removed");
+        assert!(!cached.exists(), "cache copy should be removed");
+        // 目录本身保留（下次下载复用）
+        assert!(cache_dir.is_dir());
+    }
+
+    /// v0.7.1：无捆绑副本时仅清理缓存副本，不报错
+    #[cfg(unix)]
+    #[test]
+    fn device_kernel_without_bundled_only_clears_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join("data").join("kernels");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let cached = cache_dir.join("sing-box");
+        fs::write(&cached, b"fake cached sing-box").unwrap();
+
+        remove_redundant_kernels(KernelKind::SingBox, None, &cache_dir);
+
+        assert!(!cached.exists());
     }
 }

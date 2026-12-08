@@ -9,12 +9,18 @@
 - **高吞吐检测流水线**：L1 纯 Rust 1000 并发 TCP 预筛（UDP/QUIC 自动放行）→ 单常驻 `sing-box` 内核 L2 双源 204 测活 → L3 流式测速 → L4 在线/离线双模 GeoIP、住宅/机房 IP 识别与 7 项流媒体/AI 解锁（Netflix / Disney+ / YouTube / TikTok / OpenAI / Claude / Gemini）。
 - **多端订阅与内嵌控制台**：原生导出 Clash Meta、Sing-box JSON、Base64 URI（全局防重名 + 国旗与解锁标签），内置 SQLite 历史存活节点池复用、Axum HTTP 订阅服务、WebSocket 实时进度与单二进制内嵌 Web UI。
 
+## v0.7.1 新增（内核捆绑去重 / 采集源大扩容 / 本机代理复用）
+
+- **内核捆绑 + 自动去重**：release 包重新附带 mihomo / sing-box 内核；启动后检测到本机已装 Clash Verge / FlClash / Hiddify / v2rayN 等自带内核时，自动改用本机内核并删除包内捆绑副本（防止重复占盘）；包内内核被删且本机没有时自动下载。
+- **采集源大扩容**：内置公开池从 44 源扩到 54 源（清理 11 个已失效源，新增 Leon406/SubCrawler、awesome-vpn、0xRadikal、V2Hive 协议分池、nexus-nodes 等 21 个经 GitHub API 逐一验证的高产源），GitHub 自动发现从 8 仓提至 16+12 仓双路搜索。
+- **自动复用本机代理**：拉源 / 检测 URL / GitHub 发现 / 内核下载等出站请求自动走电脑上已运行的代理（环境变量 → Windows/macOS 系统代理 → Clash Verge / v2rayN 常见端口探测），无需配置；配置 `proxy_url` 显式指定仍然优先。
+
 ## v0.7.0 新增（定向采集 / 防删池 / 内核自动供给 / 控制台重设计）
 
 - **定向采集（国家或地区过滤）**：Web 控制台新增「定向采集」面板——点选国家或地区标签即可只搜集指定国家或地区的节点；也可 CLI `proxyforge run --country SG,US,JP --exclude-country IR,RU` 或配置 `[filter] include_countries / exclude_countries`。GeoIP 定国后硬筛，命中国家或地区之外的节点不进订阅。
 - **防自动删除（保留合并）**：新增 `[engine] retain_days = 3` / `retain_max_nodes = 800`——近 N 天验证通过的历史节点自动并入本轮发布集，单轮抖动失败不再导致节点从订阅中消失；超过 N 天未复验才逐出。
 - **采集源扩容**：内置公开池从 28 源扩到 44 源（新增 Epodonios / barry-far / ALIILAPRO / soroushmirzaei TG 收割系等 16 个高产聚合源），默认 `target_nodes` 250 → 400，输出档 `max_nodes` 300 → 500。
-- **内核自动供给（release 不再捆绑内核）**：v0.7.0 起包内不含 mihomo / sing-box。启动时按优先级解析：配置路径 → PATH → 本机已装代理软件携带内核（Clash Verge / FlClash / Hiddify / v2rayN 关键词引导扫描）→ `./data/kernels` 缓存 → GitHub 最新 Release 自动下载（直连失败走 ghfast.top 镜像，gz/zip/tar.gz 自动解压 + version 冒烟）。
+- **内核自动供给**：启动时按优先级解析：配置路径 → PATH → 本机已装代理软件携带内核（Clash Verge / FlClash / Hiddify / v2rayN 关键词引导扫描）→ `./data/kernels` 缓存 → GitHub 最新 Release 自动下载（直连失败走 ghfast.top 镜像，gz/zip/tar.gz 自动解压 + version 冒烟）。v0.7.1 起 release 重新捆绑内核并对本机已有内核自动去重。
 - **Web 控制台彻底重做**：玻璃拟态暗色设计——KPI 概览卡（节点/住宅/AI 解锁/平均延迟带宽/覆盖国家或地区）、定向采集面板、实时进度步进器（采集→TCP→存活测速→终验）、可排序可分页节点表（延迟/带宽/评分）、检测历史、Toast 通知与全新分享弹窗。
 
 ## v0.4.0 新增（基于生产环境 A/B 实测反馈）

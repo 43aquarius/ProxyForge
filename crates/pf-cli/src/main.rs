@@ -25,7 +25,10 @@ max_rounds = 6
 target_nodes = 400
 min_publish = 10
 dual_kernel_reverify = true
-# 内核解析优先级（v0.7.0）：配置路径 → PATH → 本机已装代理软件携带的内核 → ./data/kernels 缓存 → 自动下载
+# 内核解析优先级（v0.7.1）：配置路径 → PATH → 本机已装代理软件携带内核（命中则自动删除包内捆绑副本防重复）
+# → 包内捆绑内核 → ./data/kernels 缓存 → 自动下载
+# v0.7.1：自动复用本机已运行的代理（Clash Verge / v2rayN / 系统代理），无需配置；也可显式指定：
+# proxy_url = "http://127.0.0.1:7890"
 singbox_bin = "sing-box"
 mihomo_bin = "mihomo"
 tcp_timeout_ms = 1200
@@ -46,7 +49,14 @@ name = "builtin-high-yield-pool"
 kind = "github_search"
 name = "gh-auto-discover-clash-v2ray"
 query = "free clash v2ray nodes subscribe"
-max_repos = 8
+max_repos = 16
+
+# v0.7.1：第二路 GitHub 自动发现（不同关键词，扩大发现的仓库覆盖面）
+[[collectors]]
+kind = "github_search"
+name = "gh-auto-discover-config-aggregator"
+query = "v2ray configs aggregator subscription"
+max_repos = 12
 
 [[outputs]]
 name = "clash-meta"
@@ -214,7 +224,17 @@ async fn main() -> Result<()> {
     let mut config: AppConfig = toml::from_str(&raw_cfg)
         .with_context(|| format!("failed to parse TOML config: {}", cli.config.display()))?;
 
-    // U1: 内核解析（v0.7.0）——配置路径 → PATH → 本机已装代理软件携带内核 → 缓存 → 自动下载
+    // v0.7.1：自动复用本机已运行的代理（配置显式 proxy_url 优先；检测 URL / 拉源 /
+    // GitHub 发现 / 内核下载等 pf 自身出站请求全部走它，解决"检测 URL 需代理才能访问"）
+    if config.proxy_url.as_deref().map_or(true, |s| s.trim().is_empty()) {
+        if let Some(p) = pf_core::proxy::detect_system_proxy().await {
+            info!(proxy = %p, "auto-detected local proxy will be used for outbound requests");
+            config.proxy_url = Some(p);
+        }
+    }
+
+    // U1: 内核解析（v0.7.1）——配置路径 → PATH → 本机已装代理软件携带内核（命中则删包内
+    // 捆绑副本防重复）→ 包内捆绑内核 → ./data/kernels 缓存 → 自动下载
     // validate / ingest --no-verify 不需要内核，跳过下载避免无谓网络等待
     let needs_kernels = !matches!(
         &cli.command,
