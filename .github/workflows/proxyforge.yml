@@ -41,7 +41,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GIST_TOKEN }}
           RUST_LOG: info
-        run: ./target/release/pf -c config.toml run --no-db
+        run: ./target/release/proxyforge --config config.example.toml run --no-db
 
       - name: Upload generated subscriptions as artifact
         uses: actions/upload-artifact@v4
