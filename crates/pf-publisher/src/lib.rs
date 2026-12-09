@@ -420,9 +420,10 @@ impl Publisher for S3Publisher {
         let now = Utc::now();
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
         let date = now.format("%Y%m%d").to_string();
-        let signed_headers = "host;x-amz-content-sha256;x-amz-date";
+        let signed_headers = "content-type;host;x-amz-content-sha256;x-amz-date";
+        let content_type = "application/octet-stream";
         let canonical_headers = format!(
-            "host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
+            "content-type:{content_type}\nhost:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
         );
         let canonical_request = format!(
             "PUT\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
@@ -440,6 +441,7 @@ impl Publisher for S3Publisher {
         let resp = self
             .client
             .put(&url)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
             .header("x-amz-content-sha256", &payload_hash)
             .header("x-amz-date", &amz_date)
             .header("Authorization", authorization)
