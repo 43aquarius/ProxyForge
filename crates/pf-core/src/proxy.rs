@@ -190,8 +190,11 @@ pub async fn detect_system_proxy() -> Option<String> {
         info!(proxy = %p, "using system proxy (macOS scutil)");
         return Some(p);
     }
-    for port in COMMON_PORTS {
-        if probe_port(*port).await {
+    // 常见端口并发探测（无代理环境下全部超时也只等一轮，避免逐个串行拖慢启动）
+    let probes = COMMON_PORTS.iter().map(|p| probe_port(*p));
+    let results = futures::future::join_all(probes).await;
+    for (port, ok) in COMMON_PORTS.iter().zip(results) {
+        if ok {
             let p = format!("http://127.0.0.1:{port}");
             info!(proxy = %p, "using locally running proxy detected by port probe");
             return Some(p);

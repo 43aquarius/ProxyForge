@@ -1534,6 +1534,7 @@ dependencies = [
  "bitflags",
  "chrono",
  "flate2",
+ "futures",
  "reqwest",
  "serde",
  "serde_json",
