@@ -1,9 +1,10 @@
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use pf_converter::share::share_uris;
 use pf_converter::{Base64Converter, ClashConverter, SingBoxConverter};
 use pf_core::config::OutputProfile;
@@ -221,6 +222,32 @@ fn check_auth(engine: &Engine, headers: &HeaderMap, query_token: Option<&str>) -
     false
 }
 
+/// v0.8.0：订阅响应头——客户端可显示流量/到期/更新时间（对齐 subs-check-pro subscription-userinfo）
+fn next_cron_timestamp(cron_expr: Option<&str>) -> Option<i64> {
+    let expr = cron_expr?.trim();
+    if expr.is_empty() {
+        return None;
+    }
+    let schedule: cron::Schedule = expr.parse().ok()?;
+    schedule
+        .upcoming(chrono::Utc)
+        .next()
+        .map(|dt| dt.timestamp())
+}
+
+fn build_subscription_userinfo(
+    cron_expr: Option<&str>,
+    last_update: Option<DateTime<Utc>>,
+) -> String {
+    let expire = next_cron_timestamp(cron_expr).unwrap_or(0);
+    let last = last_update
+        .map(|t| t.to_rfc3339())
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    format!(
+        "upload=0; download=0; total=0; expire={expire}; plan_name='ProxyForge'; app_url='https://github.com/43aquarius/ProxyForge'; last_update={last}"
+    )
+}
+
 async fn handle_subscription(
     State(state): State<AppState>,
     Path(format): Path<String>,
@@ -243,6 +270,10 @@ async fn handle_subscription(
     }
 
     let nodes = state.latest_nodes.read().await;
+    let last_update = nodes
+        .iter()
+        .filter_map(|n| n.result.checked_at)
+        .max();
     let profile = OutputProfile {
         name: format.clone(),
         format: format.clone(),
@@ -262,8 +293,22 @@ async fn handle_subscription(
         _ => return (StatusCode::BAD_REQUEST, "Unsupported format: use clash, singbox, or base64").into_response(),
     };
 
-    match converter.convert(&nodes, &profile) {
-        Ok(body) => ([(header::CONTENT_TYPE, content_type)], body).into_response(),
+    let rendered = converter.convert(&nodes, &profile);
+    drop(nodes);
+    match rendered {
+        Ok(body) => {
+            let mut out_headers = HeaderMap::new();
+            out_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            if let Ok(v) = HeaderValue::from_str(&build_subscription_userinfo(
+                state.engine.config().server.cron.as_deref(),
+                last_update,
+            )) {
+                out_headers.insert("subscription-userinfo", v);
+            }
+            out_headers.insert("profile-update-interval", HeaderValue::from_static("6"));
+            out_headers.insert("profile-title", HeaderValue::from_static("ProxyForge"));
+            (out_headers, body).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

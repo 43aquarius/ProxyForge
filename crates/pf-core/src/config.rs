@@ -69,6 +69,16 @@ pub enum CollectorConfig {
         #[serde(default = "default_true")]
         enabled: bool,
     },
+    /// v0.8.0：远程订阅清单采集器（每行一个订阅 URL，支持 # 注释 / * 子清单 / EOF）
+    RemoteList {
+        name: String,
+        url: String,
+        /// 最多展开多少条子订阅（默认 30）
+        #[serde(default = "default_remote_max_subs")]
+        max_subs: usize,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
 }
 
 /// v0.7.0 国家过滤配置：include 非空时只保留命中国家；exclude 优先排除；国别码大小写不敏感
@@ -90,6 +100,9 @@ fn default_max_pages() -> usize {
 }
 fn default_max_repos() -> usize {
     8
+}
+fn default_remote_max_subs() -> usize {
+    30
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +161,12 @@ pub struct CheckerConfig {
     pub alive_test_url: String,
     #[serde(default = "default_speed_url")]
     pub speed_test_url: String,
+    /// v0.8.0：测速地址池（非空时随机选用，避免单测速源被节点屏蔽；为空则用内置池+speed_test_url）
+    #[serde(default)]
+    pub speed_test_urls: Vec<String>,
+    /// v0.8.0：启用 IP 欺诈风险分（Scamalytics，影响评分与排序；默认关闭以节省请求）
+    #[serde(default)]
+    pub enable_ip_risk: bool,
     /// 最低实测下载速率门槛（默认 0.5 Mbps，过滤 0.0Mbps 无效/极慢节点）
     #[serde(default = "default_min_speed_mbps")]
     pub min_speed_mbps: f32,
@@ -183,6 +202,8 @@ impl Default for CheckerConfig {
             enable_speed: true,
             alive_test_url: default_alive_url(),
             speed_test_url: default_speed_url(),
+            speed_test_urls: Vec::new(),
+            enable_ip_risk: false,
             min_speed_mbps: default_min_speed_mbps(),
             singbox_bin: default_singbox_bin(),
             geoip_db_path: None,
@@ -291,6 +312,21 @@ pub enum PublisherConfig {
         #[serde(default = "default_http_content_type")]
         content_type: String,
     },
+    /// v0.8.0：S3 兼容对象存储（Cloudflare R2 / MinIO / 阿里云 OSS 等，SigV4 鉴权）
+    S3 {
+        /// 端点，如 https://<account>.r2.cloudflarestorage.com 或 http://127.0.0.1:9000
+        endpoint: String,
+        bucket: String,
+        /// 地域（R2 用 auto；AWS 默认 us-east-1）
+        #[serde(default = "default_s3_region")]
+        region: String,
+        /// access key / secret key 的环境变量名
+        access_key_env: String,
+        secret_key_env: String,
+        /// 是否 path-style（MinIO/R2 默认 true；AWS 虚拟主机风格可设 false）
+        #[serde(default = "default_true")]
+        path_style: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -322,6 +358,9 @@ fn default_http_method() -> String {
 }
 fn default_http_content_type() -> String {
     "text/plain; charset=utf-8".to_string()
+}
+fn default_s3_region() -> String {
+    "auto".to_string()
 }
 fn default_db_path() -> String {
     "sqlite://./data/proxyforge.db?mode=rwc".to_string()

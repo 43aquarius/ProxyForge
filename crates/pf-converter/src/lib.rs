@@ -3,7 +3,6 @@ pub mod share;
 use base64::Engine;
 use chrono::Utc;
 use minijinja::{context, Environment};
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use pf_core::config::OutputProfile;
 use pf_core::{
     CheckedNode, Converter, CoreError, CoreResult, Protocol, TransportConfig, UnlockFlags,
@@ -50,6 +49,15 @@ pub fn format_unlock_tags(flags: UnlockFlags) -> String {
     }
     if flags.contains(UnlockFlags::GEMINI) {
         tags.push("GM");
+    }
+    if flags.contains(UnlockFlags::SPOTIFY) {
+        tags.push("SP");
+    }
+    if flags.contains(UnlockFlags::PRIME_VIDEO) {
+        tags.push("PV");
+    }
+    if flags.contains(UnlockFlags::HBO_MAX) {
+        tags.push("HBO");
     }
     tags.join("/")
 }
@@ -201,6 +209,7 @@ impl Converter for ClashConverter {
                     password,
                     obfs,
                     obfs_password,
+                    ports,
                     ..
                 } => {
                     map.insert("type".into(), Value::String("hysteria2".into()));
@@ -211,11 +220,35 @@ impl Converter for ClashConverter {
                     if let Some(op) = obfs_password.as_deref().filter(|s| !s.is_empty()) {
                         map.insert("obfs-password".into(), Value::String(op.to_string()));
                     }
+                    if let Some(p) = ports.as_deref().filter(|s| !s.is_empty()) {
+                        map.insert("ports".into(), Value::String(p.to_string()));
+                    }
                 }
-                Protocol::Tuic { uuid, password, .. } => {
+                Protocol::Tuic {
+                    uuid,
+                    password,
+                    congestion_control,
+                    udp_relay_mode,
+                    ..
+                } => {
                     map.insert("type".into(), Value::String("tuic".into()));
                     map.insert("uuid".into(), Value::String(uuid.clone()));
                     map.insert("password".into(), Value::String(password.clone()));
+                    if let Some(cc) = congestion_control.as_deref().filter(|s| !s.is_empty()) {
+                        map.insert("congestion-controller".into(), Value::String(cc.to_string()));
+                    }
+                    if let Some(mode) = udp_relay_mode.as_deref().filter(|s| !s.is_empty()) {
+                        map.insert("udp-relay-mode".into(), Value::String(mode.to_string()));
+                    }
+                }
+                Protocol::Socks5 { username, password } => {
+                    map.insert("type".into(), Value::String("socks5".into()));
+                    if let Some(u) = username.as_deref().filter(|s| !s.is_empty()) {
+                        map.insert("username".into(), Value::String(u.to_string()));
+                    }
+                    if let Some(p) = password.as_deref().filter(|s| !s.is_empty()) {
+                        map.insert("password".into(), Value::String(p.to_string()));
+                    }
                 }
             }
 
@@ -225,6 +258,9 @@ impl Converter for ClashConverter {
                     map.insert("servername".into(), Value::String(sni.to_string()));
                 }
                 map.insert("skip-cert-verify".into(), Value::Bool(tls.insecure));
+                if !tls.alpn.is_empty() {
+                    map.insert("alpn".into(), json!(tls.alpn));
+                }
                 if let Some(fp) = tls.fingerprint.as_deref().filter(|s| !s.is_empty()) {
                     map.insert("client-fingerprint".into(), Value::String(fp.to_string()));
                 }
@@ -258,7 +294,22 @@ impl Converter for ClashConverter {
                             json!({ "grpc-service-name": service_name }),
                         );
                     }
-                    _ => {}
+                    TransportConfig::H2 { path, host } => {
+                        map.insert("network".into(), Value::String("http".into()));
+                        map.insert(
+                            "http-opts".into(),
+                            json!({ "path": [path], "host": host }),
+                        );
+                    }
+                    TransportConfig::HttpUpgrade { path, host } => {
+                        map.insert("network".into(), Value::String("httpupgrade".into()));
+                        let mut opts = Map::new();
+                        opts.insert("path".into(), Value::String(path.clone()));
+                        if let Some(h) = host.as_deref().filter(|s| !s.is_empty()) {
+                            opts.insert("host".into(), Value::String(h.to_string()));
+                        }
+                        map.insert("httpupgrade-opts".into(), Value::Object(opts));
+                    }
                 }
             }
 
@@ -432,14 +483,64 @@ impl Converter for SingBoxConverter {
                     m.insert("type".into(), Value::String("trojan".into()));
                     m.insert("password".into(), Value::String(password.clone()));
                 }
-                Protocol::Hysteria2 { password, .. } => {
+                Protocol::Hysteria2 {
+                    password,
+                    obfs,
+                    obfs_password,
+                    up_mbps,
+                    down_mbps,
+                    ports,
+                    ..
+                } => {
                     m.insert("type".into(), Value::String("hysteria2".into()));
                     m.insert("password".into(), Value::String(password.clone()));
+                    if let Some(o) = obfs.as_deref().filter(|s| !s.is_empty()) {
+                        m.insert(
+                            "obfs".into(),
+                            json!({
+                                "type": o,
+                                "password": obfs_password.clone().unwrap_or_default()
+                            }),
+                        );
+                    }
+                    if let Some(p) = ports.as_deref().filter(|s| !s.is_empty()) {
+                        m.insert(
+                            "server_ports".into(),
+                            Value::String(p.replace('-', ":")),
+                        );
+                    }
+                    if let Some(up) = up_mbps.filter(|&v| v > 0) {
+                        m.insert("up_mbps".into(), Value::Number(up.into()));
+                    }
+                    if let Some(down) = down_mbps.filter(|&v| v > 0) {
+                        m.insert("down_mbps".into(), Value::Number(down.into()));
+                    }
                 }
-                Protocol::Tuic { uuid, password, .. } => {
+                Protocol::Tuic {
+                    uuid,
+                    password,
+                    congestion_control,
+                    udp_relay_mode,
+                } => {
                     m.insert("type".into(), Value::String("tuic".into()));
                     m.insert("uuid".into(), Value::String(uuid.clone()));
                     m.insert("password".into(), Value::String(password.clone()));
+                    if let Some(cc) = congestion_control.as_deref().filter(|s| !s.is_empty()) {
+                        m.insert("congestion_control".into(), Value::String(cc.to_string()));
+                    }
+                    if let Some(mode) = udp_relay_mode.as_deref().filter(|s| !s.is_empty()) {
+                        m.insert("udp_relay_mode".into(), Value::String(mode.to_string()));
+                    }
+                }
+                Protocol::Socks5 { username, password } => {
+                    m.insert("type".into(), Value::String("socks".into()));
+                    m.insert("version".into(), Value::String("5".into()));
+                    if let Some(u) = username.as_deref().filter(|s| !s.is_empty()) {
+                        m.insert("username".into(), Value::String(u.to_string()));
+                    }
+                    if let Some(p) = password.as_deref().filter(|s| !s.is_empty()) {
+                        m.insert("password".into(), Value::String(p.to_string()));
+                    }
                 }
             }
 
@@ -449,15 +550,42 @@ impl Converter for SingBoxConverter {
                 if let Some(sni) = tls.sni.as_deref().filter(|s| !s.is_empty()) {
                     tm.insert("server_name".into(), Value::String(sni.to_string()));
                 }
+                if !tls.alpn.is_empty() {
+                    tm.insert("alpn".into(), json!(tls.alpn));
+                }
                 tm.insert("insecure".into(), Value::Bool(tls.insecure));
+
+                let valid_fp = tls.fingerprint.as_deref().and_then(|fp| {
+                    let f = fp.trim().to_lowercase();
+                    matches!(
+                        f.as_str(),
+                        "chrome" | "firefox" | "edge" | "safari" | "360" | "qq" | "ios" | "android" | "random" | "randomized"
+                    )
+                    .then_some(f)
+                });
+
+                if let Some(reality) = &tls.reality {
+                    let pbk = reality.public_key.trim();
+                    if !pbk.is_empty() {
+                        let fp = valid_fp.unwrap_or_else(|| "chrome".to_string());
+                        tm.insert("utls".into(), json!({ "enabled": true, "fingerprint": fp }));
+                        tm.insert(
+                            "reality".into(),
+                            json!({
+                                "enabled": true,
+                                "public_key": pbk,
+                                "short_id": reality.short_id.clone().unwrap_or_default()
+                            }),
+                        );
+                    }
+                } else if let Some(fp) = valid_fp {
+                    tm.insert("utls".into(), json!({ "enabled": true, "fingerprint": fp }));
+                }
                 m.insert("tls".into(), Value::Object(tm));
             }
 
-            if let Some(TransportConfig::Ws { path, headers }) = &item.node.transport {
-                m.insert(
-                    "transport".into(),
-                    json!({ "type": "ws", "path": path, "headers": headers }),
-                );
+            if let Some(transport) = &item.node.transport {
+                m.insert("transport".into(), singbox_transport(transport));
             }
 
             tags.push(tag);
@@ -512,6 +640,46 @@ impl Converter for SingBoxConverter {
     }
 }
 
+/// 传输层 → sing-box transport JSON（与检测内核的构造保持一致）
+fn singbox_transport(transport: &TransportConfig) -> Value {
+    match transport {
+        TransportConfig::Ws { path, headers } => {
+            let mut m = Map::new();
+            m.insert("type".into(), Value::String("ws".into()));
+            m.insert(
+                "path".into(),
+                Value::String(if path.is_empty() { "/".into() } else { path.clone() }),
+            );
+            if !headers.is_empty() {
+                m.insert("headers".into(), json!(headers));
+            }
+            Value::Object(m)
+        }
+        TransportConfig::Grpc { service_name } => json!({
+            "type": "grpc",
+            "service_name": service_name,
+        }),
+        TransportConfig::HttpUpgrade { path, host } => {
+            let mut m = Map::new();
+            m.insert("type".into(), Value::String("httpupgrade".into()));
+            m.insert("path".into(), Value::String(path.clone()));
+            if let Some(h) = host.as_deref().filter(|s| !s.is_empty()) {
+                m.insert("host".into(), Value::String(h.to_string()));
+            }
+            Value::Object(m)
+        }
+        TransportConfig::H2 { path, host } => {
+            let mut m = Map::new();
+            m.insert("type".into(), Value::String("http".into()));
+            m.insert("path".into(), Value::String(path.clone()));
+            if !host.is_empty() {
+                m.insert("host".into(), json!(host));
+            }
+            Value::Object(m)
+        }
+    }
+}
+
 /// 通用 Base64 URI 订阅转换器（兼容 v2rayN / Shadowrocket / Nekoray）
 pub struct Base64Converter;
 
@@ -527,60 +695,11 @@ impl Converter for Base64Converter {
 
         for item in nodes.iter().take(limit) {
             let name = unique_name(item, profile, &mut seen_names);
-            let encoded_name = utf8_percent_encode(&name, NON_ALPHANUMERIC).to_string();
-            let sni = item
-                .node
-                .tls
-                .as_ref()
-                .and_then(|t| t.sni.as_deref())
-                .unwrap_or("");
-
-            let uri = match &item.node.protocol {
-                Protocol::Shadowsocks {
-                    method, password, ..
-                } => {
-                    let cred = STANDARD.encode(format!("{method}:{password}"));
-                    format!(
-                        "ss://{cred}@{}:{}#{encoded_name}",
-                        item.node.server, item.node.port
-                    )
-                }
-                Protocol::Vless { uuid, .. } => format!(
-                    "vless://{uuid}@{}:{}?security=tls&sni={sni}#{encoded_name}",
-                    item.node.server, item.node.port
-                ),
-                Protocol::Trojan { password } => format!(
-                    "trojan://{password}@{}:{}?sni={sni}#{encoded_name}",
-                    item.node.server, item.node.port
-                ),
-                Protocol::Hysteria2 { password, .. } => format!(
-                    "hysteria2://{password}@{}:{}?sni={sni}#{encoded_name}",
-                    item.node.server, item.node.port
-                ),
-                Protocol::Tuic { uuid, password, .. } => format!(
-                    "tuic://{uuid}:{password}@{}:{}?sni={sni}#{encoded_name}",
-                    item.node.server, item.node.port
-                ),
-                Protocol::Vmess {
-                    uuid,
-                    alter_id,
-                    security,
-                } => {
-                    let v = json!({
-                        "v": "2",
-                        "ps": name,
-                        "add": item.node.server,
-                        "port": item.node.port,
-                        "id": uuid,
-                        "aid": alter_id,
-                        "scy": security,
-                        "net": "tcp",
-                        "tls": if item.node.tls.as_ref().is_some_and(|t| t.enabled) { "tls" } else { "" },
-                        "sni": sni
-                    });
-                    format!("vmess://{}", STANDARD.encode(v.to_string()))
-                }
-            };
+            // 统一走 share_uri 反向编码（完整保留传输层 / 端口跳跃 / 认证参数），
+            // 再把 #备注 替换为渲染后的节点名，保证 v2rayN 导入名称可读。
+            let mut node = (*item.node).clone();
+            node.name = name.clone();
+            let uri = share::share_uri(&node).unwrap_or_default();
             lines.push(uri);
         }
 

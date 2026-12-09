@@ -36,6 +36,22 @@ fn query_map(url: &Url) -> HashMap<String, String> {
         .collect()
 }
 
+/// 手工解析 query（用于 hysteria2 端口跳跃等无法用 Url 解析的非标 URL）
+fn parse_query_pairs(query: &str) -> HashMap<String, String> {
+    query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (pct_decode(k), pct_decode(v)))
+        .collect()
+}
+
+fn split_host_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 /// 校验 SS-2022 密码的 Base64 合法性与密钥字节长度（支持 `:` 分隔的多用户 PSK）
 pub fn is_valid_ss2022_password(method: &str, password: &str) -> bool {
     let expected_len = match method {
@@ -69,6 +85,8 @@ pub fn parse_uri(line: &str, source: &str) -> Option<NodeIR> {
         parse_hy2(line, source)?
     } else if line.starts_with("tuic://") {
         parse_tuic(line, source)?
+    } else if line.starts_with("socks5://") {
+        parse_socks5(line, source)?
     } else {
         return None;
     };
@@ -148,6 +166,18 @@ fn parse_vmess(line: &str, source: &str) -> Option<NodeIR> {
         "grpc" => Some(TransportConfig::Grpc {
             service_name: v.path,
         }),
+        // Xray httpupgrade / h2（v2rayN 里 net=h2 时 host 为逗号分隔的多 host）
+        "httpupgrade" | "upgrade" => {
+            let host = v.host.trim();
+            Some(TransportConfig::HttpUpgrade {
+                path: if v.path.is_empty() { "/".to_string() } else { v.path },
+                host: if host.is_empty() { None } else { Some(host.to_string()) },
+            })
+        }
+        "h2" | "http" => Some(TransportConfig::H2 {
+            path: if v.path.is_empty() { "/".to_string() } else { v.path },
+            host: split_host_list(&v.host),
+        }),
         _ => None,
     };
 
@@ -216,6 +246,17 @@ fn parse_vless(line: &str, source: &str) -> Option<NodeIR> {
         Some("grpc") => Some(TransportConfig::Grpc {
             service_name: q.get("serviceName").cloned().unwrap_or_default(),
         }),
+        Some("httpupgrade") => Some(TransportConfig::HttpUpgrade {
+            path: q.get("path").cloned().unwrap_or_else(|| "/".to_string()),
+            host: q.get("host").cloned().filter(|h| !h.is_empty()),
+        }),
+        Some("h2") | Some("http") => Some(TransportConfig::H2 {
+            path: q.get("path").cloned().unwrap_or_else(|| "/".to_string()),
+            host: q
+                .get("host")
+                .map(|h| split_host_list(h))
+                .unwrap_or_default(),
+        }),
         _ => None,
     };
 
@@ -245,11 +286,47 @@ fn parse_trojan(line: &str, source: &str) -> Option<NodeIR> {
     let tls = Some(TlsConfig {
         enabled: true,
         sni: q.get("sni").or_else(|| q.get("peer")).cloned(),
-        alpn: vec![],
+        alpn: q
+            .get("alpn")
+            .map(|a| a.split(',').map(|s| s.to_string()).collect())
+            .unwrap_or_default(),
         fingerprint: q.get("fp").cloned(),
-        insecure: q.get("allowInsecure").map(|v| v == "1" || v == "true").unwrap_or(false),
+        insecure: q
+            .get("allowInsecure")
+            .or_else(|| q.get("allow_insecure"))
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false),
         reality: None,
     });
+
+    // Trojan 传输层（ws / grpc / h2 / httpupgrade），与 v2rayN / Xray 约定一致
+    let transport = match q.get("type").map(String::as_str) {
+        Some("ws") => {
+            let mut headers = BTreeMap::new();
+            if let Some(h) = q.get("host") {
+                headers.insert("Host".to_string(), h.clone());
+            }
+            Some(TransportConfig::Ws {
+                path: q.get("path").cloned().unwrap_or_else(|| "/".to_string()),
+                headers,
+            })
+        }
+        Some("grpc") => Some(TransportConfig::Grpc {
+            service_name: q.get("serviceName").cloned().unwrap_or_default(),
+        }),
+        Some("httpupgrade") => Some(TransportConfig::HttpUpgrade {
+            path: q.get("path").cloned().unwrap_or_else(|| "/".to_string()),
+            host: q.get("host").cloned().filter(|h| !h.is_empty()),
+        }),
+        Some("h2") | Some("http") => Some(TransportConfig::H2 {
+            path: q.get("path").cloned().unwrap_or_else(|| "/".to_string()),
+            host: q
+                .get("host")
+                .map(|h| split_host_list(h))
+                .unwrap_or_default(),
+        }),
+        _ => None,
+    };
 
     Some(NodeIR {
         fingerprint: [0u8; 32],
@@ -259,7 +336,7 @@ fn parse_trojan(line: &str, source: &str) -> Option<NodeIR> {
         port,
         protocol: Protocol::Trojan { password },
         tls,
-        transport: None,
+        transport,
     })
 }
 
@@ -323,20 +400,48 @@ fn parse_ss(line: &str, source: &str) -> Option<NodeIR> {
 }
 
 fn parse_hy2(line: &str, source: &str) -> Option<NodeIR> {
+    // hysteria2 支持非标 authority：`host:443,20000-30000`（端口跳跃），Url 无法解析，手工拆分
     let normalized = if line.starts_with("hy2://") {
         line.replacen("hy2://", "hysteria2://", 1)
     } else {
         line.to_string()
     };
-    let url = Url::parse(&normalized).ok()?;
-    let server = url.host_str()?.to_string();
-    let port = url.port().unwrap_or(443);
-    let password = pct_decode(url.username());
-    let q = query_map(&url);
+    let (body, fragment) = match normalized.split_once('#') {
+        Some((b, f)) => (b.to_string(), pct_decode(f)),
+        None => (normalized.clone(), String::new()),
+    };
+    let (authority, query_str) = match body.split_once('?') {
+        Some((a, q)) => (a.to_string(), q.to_string()),
+        None => (body.clone(), String::new()),
+    };
+    let rest = authority.strip_prefix("hysteria2://")?;
+    let (userinfo, hostport) = rest.rsplit_once('@')?;
+    let password = pct_decode(userinfo);
+    let (host_raw, port_spec) = hostport.rsplit_once(':')?;
+    let server = host_raw.trim_matches(&['[', ']'][..]).to_string();
+    let (port, ports) = match port_spec.split_once(',') {
+        Some((p, rest_ports)) => {
+            let rest_ports = rest_ports.trim().to_string();
+            (
+                p.parse().ok()?,
+                if rest_ports.is_empty() {
+                    None
+                } else {
+                    Some(rest_ports)
+                },
+            )
+        }
+        None => (port_spec.parse().ok()?, None),
+    };
+    let q = parse_query_pairs(&query_str);
 
+    let insecure_key = q
+        .get("insecure")
+        .or_else(|| q.get("allowInsecure"))
+        .or_else(|| q.get("allow_insecure"));
     Some(NodeIR {
         fingerprint: [0u8; 32],
-        name: decode_fragment(&url, &server),
+        name: if fragment.is_empty() { server.clone() } else { fragment },
         source: source.to_string(),
         server,
         port,
@@ -346,15 +451,42 @@ fn parse_hy2(line: &str, source: &str) -> Option<NodeIR> {
             obfs_password: q.get("obfs-password").cloned(),
             up_mbps: None,
             down_mbps: None,
+            ports,
         },
         tls: Some(TlsConfig {
             enabled: true,
             sni: q.get("sni").cloned(),
-            alpn: vec![],
+            alpn: q
+                .get("alpn")
+                .map(|a| a.split(',').map(|s| s.to_string()).collect())
+                .unwrap_or_default(),
             fingerprint: None,
-            insecure: q.get("insecure").map(|v| v == "1" || v == "true").unwrap_or(false),
+            insecure: insecure_key
+                .map(|v| v == "1" || v == "true")
+                .unwrap_or(false),
             reality: None,
         }),
+        transport: None,
+    })
+}
+
+fn parse_socks5(line: &str, source: &str) -> Option<NodeIR> {
+    let url = Url::parse(line).ok()?;
+    let server = url.host_str()?.to_string();
+    let port = url.port()?;
+    let username = pct_decode(url.username());
+    let password = url.password().map(pct_decode).unwrap_or_default();
+    Some(NodeIR {
+        fingerprint: [0u8; 32],
+        name: decode_fragment(&url, &server),
+        source: source.to_string(),
+        server,
+        port,
+        protocol: Protocol::Socks5 {
+            username: if username.is_empty() { None } else { Some(username) },
+            password: if password.is_empty() { None } else { Some(password) },
+        },
+        tls: None,
         transport: None,
     })
 }

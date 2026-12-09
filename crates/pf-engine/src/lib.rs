@@ -5,7 +5,7 @@ use pf_checker::{
 };
 use pf_collector::{
     ensure_geoip_databases, AutoPoolCollector, GithubSearchCollector, HttpSubCollector,
-    TelegramCollector, WebFuzzCollector,
+    RemoteListCollector, TelegramCollector, WebFuzzCollector,
 };
 use pf_converter::{Base64Converter, ClashConverter, SingBoxConverter};
 use pf_core::config::{CollectorConfig, FilterConfig, OutputProfile};
@@ -1229,6 +1229,19 @@ fn build_collectors(configs: &[CollectorConfig], proxy_url: Option<&str>) -> Vec
                     query.clone(),
                     *max_repos,
                     token_env.clone(),
+                    proxy_url,
+                )));
+            }
+            CollectorConfig::RemoteList {
+                name,
+                url,
+                max_subs,
+                enabled,
+            } if *enabled => {
+                list.push(Arc::new(RemoteListCollector::new(
+                    name.clone(),
+                    url.clone(),
+                    *max_subs,
                     proxy_url,
                 )));
             }

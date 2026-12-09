@@ -1,10 +1,16 @@
 use async_trait::async_trait;
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use pf_core::config::PublisherConfig;
 use pf_core::{CoreError, CoreResult, Publisher};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::info;
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// 本地文件系统发布器（原子写入，避免读取到半截文件）
 pub struct LocalPublisher {
@@ -242,6 +248,223 @@ impl Publisher for HttpHookPublisher {
     }
 }
 
+/// S3 兼容对象存储发布器（SigV4，适配 Cloudflare R2 / MinIO / 阿里云 OSS / AWS S3）
+pub struct S3Publisher {
+    endpoint: String,
+    bucket: String,
+    region: String,
+    access_key_env: String,
+    secret_key_env: String,
+    path_style: bool,
+    client: reqwest::Client,
+}
+
+/// S3 对象键的路径段转义集：保留 unreserved（字母数字与 -._~）与 `/`
+const PATH_SEGMENT: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'!')
+    .add(b'"')
+    .add(b'#')
+    .add(b'$')
+    .add(b'%')
+    .add(b'&')
+    .add(b'\'')
+    .add(b'(')
+    .add(b')')
+    .add(b'*')
+    .add(b'+')
+    .add(b',')
+    .add(b':')
+    .add(b';')
+    .add(b'<')
+    .add(b'=')
+    .add(b'>')
+    .add(b'?')
+    .add(b'@')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
+
+fn encode_path(key: &str) -> String {
+    key.split('/')
+        .map(|seg| utf8_percent_encode(seg, PATH_SEGMENT).to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn join_path(base: &str, parts: &[&str]) -> String {
+    let mut out = base.trim_end_matches('/').to_string();
+    for part in parts {
+        if part.is_empty() {
+            continue;
+        }
+        if !out.ends_with('/') {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    if out.is_empty() {
+        "/".to_string()
+    } else {
+        out
+    }
+}
+
+fn host_with_port(host: &str, port: Option<u16>, scheme: &str) -> String {
+    match port {
+        Some(p) if !((scheme == "http" && p == 80) || (scheme == "https" && p == 443)) => {
+            format!("{host}:{p}")
+        }
+        _ => host.to_string(),
+    }
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn s3_signature(secret: &str, date: &str, region: &str, string_to_sign: &str) -> String {
+    let k_date = hmac_sha256(format!("AWS4{secret}").as_bytes(), date.as_bytes());
+    let k_region = hmac_sha256(&k_date, region.as_bytes());
+    let k_service = hmac_sha256(&k_region, b"s3");
+    let k_signing = hmac_sha256(&k_service, b"aws4_request");
+    hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()))
+}
+
+impl S3Publisher {
+    pub fn new(
+        endpoint: String,
+        bucket: String,
+        region: String,
+        access_key_env: String,
+        secret_key_env: String,
+        path_style: bool,
+    ) -> Self {
+        Self {
+            endpoint,
+            bucket,
+            region,
+            access_key_env,
+            secret_key_env,
+            path_style,
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap(),
+        }
+    }
+
+    fn target(&self, key: &str) -> CoreResult<(String, String, String)> {
+        let base = reqwest::Url::parse(&self.endpoint).map_err(|e| CoreError::Publish {
+            target: "s3".into(),
+            message: format!("invalid endpoint '{}': {e}", self.endpoint),
+        })?;
+        let scheme = base.scheme().to_string();
+        let host = base
+            .host_str()
+            .ok_or_else(|| CoreError::Publish {
+                target: "s3".into(),
+                message: format!("endpoint '{}' has no host", self.endpoint),
+            })?
+            .to_string();
+        let port = base.port();
+        let base_path = base.path().trim_end_matches('/').to_string();
+        let encoded_key = encode_path(key);
+
+        let (host_header, canonical_uri) = if self.path_style {
+            (
+                host_with_port(&host, port, &scheme),
+                join_path(&base_path, &[&self.bucket, &encoded_key]),
+            )
+        } else {
+            let vhost = format!("{}.{}", self.bucket, host);
+            (
+                host_with_port(&vhost, port, &scheme),
+                join_path(&base_path, &[&encoded_key]),
+            )
+        };
+        Ok((
+            format!("{scheme}://{host_header}{canonical_uri}"),
+            host_header,
+            canonical_uri,
+        ))
+    }
+}
+
+#[async_trait]
+impl Publisher for S3Publisher {
+    fn target_name(&self) -> &str {
+        "s3"
+    }
+
+    async fn publish(&self, filename: &str, content: &str) -> CoreResult<()> {
+        let access = std::env::var(&self.access_key_env).map_err(|_| CoreError::Publish {
+            target: "s3".into(),
+            message: format!("environment variable '{}' is not set", self.access_key_env),
+        })?;
+        let secret = std::env::var(&self.secret_key_env).map_err(|_| CoreError::Publish {
+            target: "s3".into(),
+            message: format!("environment variable '{}' is not set", self.secret_key_env),
+        })?;
+
+        let key = filename.trim_start_matches('/');
+        let (url, host, canonical_uri) = self.target(key)?;
+        let payload_hash = hex::encode(Sha256::digest(content.as_bytes()));
+        let now = Utc::now();
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date = now.format("%Y%m%d").to_string();
+        let signed_headers = "host;x-amz-content-sha256;x-amz-date";
+        let canonical_headers = format!(
+            "host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
+        );
+        let canonical_request = format!(
+            "PUT\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+        );
+        let scope = format!("{date}/{}/s3/aws4_request", self.region);
+        let string_to_sign = format!(
+            "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
+            hex::encode(Sha256::digest(canonical_request.as_bytes()))
+        );
+        let signature = s3_signature(&secret, &date, &self.region, &string_to_sign);
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential={access}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
+        );
+
+        let resp = self
+            .client
+            .put(&url)
+            .header("x-amz-content-sha256", &payload_hash)
+            .header("x-amz-date", &amz_date)
+            .header("Authorization", authorization)
+            .body(content.to_string())
+            .send()
+            .await
+            .map_err(|e| CoreError::Publish {
+                target: "s3".into(),
+                message: e.to_string(),
+            })?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Publish {
+                target: "s3".into(),
+                message: format!("HTTP {status}: {err_text}"),
+            });
+        }
+
+        info!(bucket = %self.bucket, key = %key, bytes = content.len(), "published subscription to S3-compatible storage");
+        Ok(())
+    }
+}
+
 /// 根据配置批量构建 Publisher 实例
 pub fn build_publishers(configs: &[PublisherConfig]) -> Vec<Arc<dyn Publisher>> {
     configs
@@ -271,6 +494,21 @@ pub fn build_publishers(configs: &[PublisherConfig]) -> Vec<Arc<dyn Publisher>> 
                     method.clone(),
                     token_env.clone(),
                     content_type.clone(),
+                )),
+                PublisherConfig::S3 {
+                    endpoint,
+                    bucket,
+                    region,
+                    access_key_env,
+                    secret_key_env,
+                    path_style,
+                } => Arc::new(S3Publisher::new(
+                    endpoint.clone(),
+                    bucket.clone(),
+                    region.clone(),
+                    access_key_env.clone(),
+                    secret_key_env.clone(),
+                    *path_style,
                 )),
             }
         })

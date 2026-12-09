@@ -538,6 +538,7 @@
         <option value="vless">VLESS</option><option value="vmess">VMess</option>
         <option value="trojan">Trojan</option><option value="shadowsocks">Shadowsocks</option>
         <option value="hysteria2">Hysteria2</option><option value="tuic">TUIC</option>
+        <option value="socks5">SOCKS5</option>
       </select>
       <select id="f-iptype" class="mini-input" onchange="onFilterChange()">
         <option value="">全部 IP 类型</option>
@@ -547,8 +548,10 @@
       <select id="f-unlock" class="mini-input" onchange="onFilterChange()">
         <option value="">全部解锁</option>
         <option value="1">Netflix</option><option value="2">Disney+</option>
-        <option value="8">TikTok</option><option value="16">OpenAI</option>
-        <option value="32">Claude</option><option value="64">Gemini</option>
+        <option value="4">YouTube Premium</option><option value="8">TikTok</option>
+        <option value="16">OpenAI</option><option value="32">Claude</option>
+        <option value="64">Gemini</option><option value="128">Spotify</option>
+        <option value="256">Prime Video</option><option value="512">HBO Max</option>
       </select>
     </div>
     <div class="table-scroll">
@@ -872,6 +875,7 @@ function latencyCls(v) { return v == null ? '' : v <= 300 ? 'lat-good' : v <= 80
 function unlockBadges(raw) {
   const bits = unlockBits(raw);
   const defs = [[1,'NF','unlock-stream'],[2,'D+','unlock-stream'],[4,'YT','unlock-stream'],[8,'TT','unlock-stream'],
+                [128,'SP','unlock-stream'],[256,'PV','unlock-stream'],[512,'HBO','unlock-stream'],
                 [16,'GPT','unlock-ai'],[32,'CL','unlock-ai'],[64,'GM','unlock-ai']];
   return defs.filter(([b]) => (bits & b) !== 0)
     .map(([, l, c]) => `<span class="unlock-badge ${c}">${l}</span>`).join('')

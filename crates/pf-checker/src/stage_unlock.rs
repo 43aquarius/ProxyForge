@@ -15,6 +15,9 @@ pub struct ClaudeProbe;
 pub struct GeminiProbe;
 pub struct YouTubePremProbe;
 pub struct TikTokProbe;
+pub struct SpotifyProbe;
+pub struct PrimeVideoProbe;
+pub struct HboMaxProbe;
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const PROBE_TIMEOUT: Duration = Duration::from_millis(2800);
@@ -190,6 +193,76 @@ impl UnlockProbe for TikTokProbe {
     }
 }
 
+#[async_trait]
+impl UnlockProbe for SpotifyProbe {
+    fn flag(&self) -> UnlockFlags {
+        UnlockFlags::SPOTIFY
+    }
+    async fn probe(&self, client: &reqwest::Client) -> bool {
+        match client
+            .get("https://www.spotify.com/api/content/v1/country-selector?platform=web&format=json")
+            .header("User-Agent", BROWSER_UA)
+            .timeout(PROBE_TIMEOUT)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let body = resp.text().await.unwrap_or_default();
+                !body.contains("not available in your country")
+            }
+            _ => false,
+        }
+    }
+}
+
+#[async_trait]
+impl UnlockProbe for PrimeVideoProbe {
+    fn flag(&self) -> UnlockFlags {
+        UnlockFlags::PRIME_VIDEO
+    }
+    async fn probe(&self, client: &reqwest::Client) -> bool {
+        match client
+            .get("https://www.primevideo.com/")
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .timeout(PROBE_TIMEOUT)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let body = resp.text().await.unwrap_or_default();
+                !body.contains("not available in your country")
+                    && !body.contains("onthefrontlines")
+            }
+            _ => false,
+        }
+    }
+}
+
+#[async_trait]
+impl UnlockProbe for HboMaxProbe {
+    fn flag(&self) -> UnlockFlags {
+        UnlockFlags::HBO_MAX
+    }
+    async fn probe(&self, client: &reqwest::Client) -> bool {
+        match client
+            .get("https://www.hbomax.com/")
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .timeout(PROBE_TIMEOUT)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let body = resp.text().await.unwrap_or_default();
+                !body.contains("not available in your country")
+                    && !body.contains("not currently available")
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct IdentMeResp {
     ip: Option<String>,
@@ -203,10 +276,11 @@ pub struct UnlockAndGeoStage {
     probes: Vec<Arc<dyn UnlockProbe>>,
     country_reader: Option<Arc<maxminddb::Reader<Vec<u8>>>>,
     asn_reader: Option<Arc<maxminddb::Reader<Vec<u8>>>>,
+    enable_ip_risk: bool,
 }
 
 impl UnlockAndGeoStage {
-    pub fn new(geoip_db_path: Option<&str>, asn_db_path: Option<&str>) -> Self {
+    pub fn new(geoip_db_path: Option<&str>, asn_db_path: Option<&str>, enable_ip_risk: bool) -> Self {
         let country_reader = geoip_db_path.and_then(|p| maxminddb::Reader::open_readfile(p).ok().map(Arc::new));
         let asn_reader = asn_db_path.and_then(|p| maxminddb::Reader::open_readfile(p).ok().map(Arc::new));
         if country_reader.is_none() {
@@ -222,9 +296,13 @@ impl UnlockAndGeoStage {
                 Arc::new(GeminiProbe),
                 Arc::new(YouTubePremProbe),
                 Arc::new(TikTokProbe),
+                Arc::new(SpotifyProbe),
+                Arc::new(PrimeVideoProbe),
+                Arc::new(HboMaxProbe),
             ],
             country_reader,
             asn_reader,
+            enable_ip_risk,
         }
     }
 
@@ -283,6 +361,9 @@ impl UnlockAndGeoStage {
         // 4. N4: 只要拿到了出口 IP，始终用本地 GeoLite2-Country/ASN mmdb 补全国家码、ASN 与 IP 类型
         if let Some(ip_str) = node.result.exit_ip.clone() {
             self.fill_from_local_mmdb(node, &ip_str);
+            if self.enable_ip_risk {
+                node.result.ip_risk = query_ip_risk(client, &ip_str, dur).await;
+            }
         }
     }
 
@@ -422,4 +503,51 @@ fn classify_ip_type(org: &str) -> IpType {
     } else {
         IpType::Isp
     }
+}
+
+/// v0.8.0：Scamalytics IP 欺诈风险分（0-100，越高越危险）
+async fn query_ip_risk(client: &reqwest::Client, ip: &str, timeout: Duration) -> Option<u8> {
+    let resp = client
+        .get(format!("https://scamalytics.com/ip/{ip}"))
+        .header("User-Agent", BROWSER_UA)
+        .timeout(timeout)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.text().await.ok()?;
+    parse_fraud_score(&body)
+}
+
+fn parse_fraud_score(body: &str) -> Option<u8> {
+    let tail = body.split("IP Fraud Risk API").nth(1).unwrap_or(body);
+    for line in tail.lines().take(12) {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("\"score\"") {
+            let rest = rest.trim_start_matches(|c| c == ':' || c == ' ' || c == '"');
+            let digits: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                return digits.parse::<u8>().ok();
+            }
+        }
+    }
+    // 兜底：`Fraud Score: 12` 文本格式
+    let lower = body.to_lowercase();
+    if let Some(pos) = lower.find("fraud score") {
+        let rest = &body[pos + 11..];
+        let digits: String = rest
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if !digits.is_empty() {
+            return digits.parse::<u8>().ok();
+        }
+    }
+    None
 }

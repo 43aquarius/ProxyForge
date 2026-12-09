@@ -390,6 +390,7 @@ pub fn try_node_to_singbox_outbound(node: &NodeIR, tag: &str) -> Option<Value> {
             obfs_password,
             up_mbps,
             down_mbps,
+            ports,
         } => {
             if password.is_empty() {
                 return None;
@@ -406,6 +407,12 @@ pub fn try_node_to_singbox_outbound(node: &NodeIR, tag: &str) -> Option<Value> {
                         }),
                     );
                 }
+            }
+            if let Some(p) = ports.as_deref().filter(|s| !s.is_empty()) {
+                map.insert(
+                        "server_ports".into(),
+                        Value::String(p.replace('-', ":")),
+                    );
             }
             if let Some(up) = up_mbps.filter(|&v| v > 0) {
                 map.insert("up_mbps".into(), Value::Number(up.into()));
@@ -435,6 +442,16 @@ pub fn try_node_to_singbox_outbound(node: &NodeIR, tag: &str) -> Option<Value> {
                 if matches!(mode.as_str(), "native" | "quic") {
                     map.insert("udp_relay_mode".into(), Value::String(mode.clone()));
                 }
+            }
+        }
+        Protocol::Socks5 { username, password } => {
+            map.insert("type".into(), Value::String("socks".into()));
+            map.insert("version".into(), Value::String("5".into()));
+            if let Some(u) = username.as_deref().filter(|s| !s.is_empty()) {
+                map.insert("username".into(), Value::String(u.to_string()));
+            }
+            if let Some(p) = password.as_deref().filter(|s| !s.is_empty()) {
+                map.insert("password".into(), Value::String(p.to_string()));
             }
         }
     }

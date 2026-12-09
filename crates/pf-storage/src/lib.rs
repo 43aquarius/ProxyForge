@@ -87,9 +87,9 @@ impl NodeStore {
                     fingerprint, name, source, server, port,
                     protocol_json, node_json,
                     tcp_latency_ms, http_latency_ms, download_mbps,
-                    exit_ip, country_code, asn, ip_type, unlock_bits,
+                    exit_ip, country_code, asn, ip_type, unlock_bits, ip_risk,
                     score, ema_score, success_runs, fail_count, first_seen_at, last_checked_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, 1, 0, ?17, ?17)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17, 1, 0, ?18, ?18)
                 ON CONFLICT(fingerprint) DO UPDATE SET
                     name = excluded.name,
                     tcp_latency_ms = excluded.tcp_latency_ms,
@@ -100,6 +100,7 @@ impl NodeStore {
                     asn = excluded.asn,
                     ip_type = excluded.ip_type,
                     unlock_bits = excluded.unlock_bits,
+                    ip_risk = excluded.ip_risk,
                     score = excluded.score,
                     ema_score = ROUND(0.7 * excluded.score + 0.3 * nodes.ema_score, 2),
                     success_runs = nodes.success_runs + 1,
@@ -123,6 +124,7 @@ impl NodeStore {
             .bind(item.result.asn.map(|v| v as i64))
             .bind(&ip_type)
             .bind(item.result.unlocks.bits() as i64)
+            .bind(item.result.ip_risk.map(|v| v as i64))
             .bind(item.result.score as f64)
             .bind(&now)
             .execute(&mut *tx)
@@ -141,7 +143,7 @@ impl NodeStore {
         let rows = sqlx::query(
             r#"
             SELECT node_json, tcp_latency_ms, http_latency_ms, download_mbps,
-                   exit_ip, country_code, asn, ip_type, unlock_bits, ema_score, last_checked_at, success_runs
+                   exit_ip, country_code, asn, ip_type, unlock_bits, ip_risk, ema_score, last_checked_at, success_runs
             FROM nodes
             WHERE fail_count < 3
             ORDER BY success_runs DESC, ema_score DESC, http_latency_ms ASC
@@ -182,6 +184,7 @@ impl NodeStore {
                 asn: row.get::<Option<i64>, _>("asn").map(|v| v as u32),
                 ip_type,
                 unlocks: UnlockFlags::from_bits_truncate(unlock_bits as u64),
+                ip_risk: row.get::<Option<i64>, _>("ip_risk").map(|v| v as u8),
                 score: row.get::<f64, _>("ema_score") as f32,
                 checked_at,
                 success_runs: row.get::<Option<i64>, _>("success_runs"),
@@ -211,7 +214,7 @@ impl NodeStore {
         let rows = sqlx::query(
             r#"
             SELECT fingerprint, node_json, tcp_latency_ms, http_latency_ms, download_mbps,
-                   exit_ip, country_code, asn, ip_type, unlock_bits, ema_score, last_checked_at, success_runs
+                   exit_ip, country_code, asn, ip_type, unlock_bits, ip_risk, ema_score, last_checked_at, success_runs
             FROM nodes
             WHERE fail_count < 3 AND last_checked_at >= ?1
             ORDER BY success_runs DESC, ema_score DESC, http_latency_ms ASC
@@ -294,9 +297,9 @@ impl NodeStore {
                     fingerprint, name, source, server, port,
                     protocol_json, node_json,
                     tcp_latency_ms, http_latency_ms, download_mbps,
-                    exit_ip, country_code, asn, ip_type, unlock_bits,
+                    exit_ip, country_code, asn, ip_type, unlock_bits, ip_risk,
                     score, ema_score, success_runs, fail_count, first_seen_at, last_checked_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, 1, 0, ?17, ?17)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17, 1, 0, ?18, ?18)
                 ON CONFLICT(fingerprint) DO UPDATE SET
                     name = excluded.name,
                     tcp_latency_ms = excluded.tcp_latency_ms,
@@ -307,6 +310,7 @@ impl NodeStore {
                     asn = excluded.asn,
                     ip_type = excluded.ip_type,
                     unlock_bits = excluded.unlock_bits,
+                    ip_risk = excluded.ip_risk,
                     score = excluded.score,
                     ema_score = ROUND(0.7 * excluded.score + 0.3 * nodes.ema_score, 2),
                     success_runs = nodes.success_runs + 1,
@@ -330,6 +334,7 @@ impl NodeStore {
             .bind(item.result.asn.map(|v| v as i64))
             .bind(&ip_type)
             .bind(item.result.unlocks.bits() as i64)
+            .bind(item.result.ip_risk.map(|v| v as i64))
             .bind(item.result.score as f64)
             .bind(&now)
             .execute(&mut *tx)
@@ -373,7 +378,7 @@ impl NodeStore {
         let sql = format!(
             r#"
             SELECT node_json, tcp_latency_ms, http_latency_ms, download_mbps,
-                   exit_ip, country_code, asn, ip_type, unlock_bits, ema_score, last_checked_at, success_runs
+                   exit_ip, country_code, asn, ip_type, unlock_bits, ip_risk, ema_score, last_checked_at, success_runs
             FROM nodes
             WHERE last_checked_at >= ?
               AND success_runs >= ?
@@ -422,6 +427,7 @@ impl NodeStore {
                 asn: row.get::<Option<i64>, _>("asn").map(|v| v as u32),
                 ip_type,
                 unlocks: UnlockFlags::from_bits_truncate(unlock_bits as u64),
+                ip_risk: row.get::<Option<i64>, _>("ip_risk").map(|v| v as u8),
                 score: row.get::<f64, _>("ema_score") as f32,
                 checked_at,
                 success_runs: row.get::<Option<i64>, _>("success_runs"),
@@ -621,6 +627,7 @@ fn row_to_checked_node(row: &sqlx::sqlite::SqliteRow) -> Option<CheckedNode> {
             asn: row.get::<Option<i64>, _>("asn").map(|v| v as u32),
             ip_type,
             unlocks: UnlockFlags::from_bits_truncate(unlock_bits as u64),
+            ip_risk: row.get::<Option<i64>, _>("ip_risk").map(|v| v as u8),
             score: row.get::<f64, _>("ema_score") as f32,
             checked_at,
             success_runs: row.get::<Option<i64>, _>("success_runs"),

@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 authors = ["ProxyForge Contributors"]
@@ -49,6 +49,9 @@ percent-encoding = "2.3"
 regex = "1.10"
 minijinja = "2.3"
 hex = "0.4"
+# v0.8.0：S3 SigV4 签名
+sha2 = "0.10"
+hmac = "0.12"
 
 # 检测、GeoIP 与临时文件 (M4)
 maxminddb = "0.24"

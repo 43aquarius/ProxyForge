@@ -10,3 +10,8 @@ async-trait = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+hex = { workspace = true }
+percent-encoding = { workspace = true }

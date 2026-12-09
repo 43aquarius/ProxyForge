@@ -58,6 +58,13 @@ name = "gh-auto-discover-config-aggregator"
 query = "v2ray configs aggregator subscription"
 max_repos = 12
 
+# v0.8.0：远程订阅清单（AutoMergePublicNodes 精选源清单，一键接入数十个独立订阅）
+[[collectors]]
+kind = "remote_list"
+name = "automerge-source-list"
+url = "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/sources.list"
+max_subs = 30
+
 [[outputs]]
 name = "clash-meta"
 format = "clash"

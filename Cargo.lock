@@ -1461,7 +1461,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pf-checker"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "pf-cli"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "pf-collector"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "pf-converter"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "pf-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "bitflags",
@@ -1549,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "pf-deploy"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1565,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "pf-engine"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "cron",
@@ -1589,7 +1589,7 @@ dependencies = [
 
 [[package]]
 name = "pf-parser"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1605,22 +1605,28 @@ dependencies = [
 
 [[package]]
 name = "pf-publisher"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "async-trait",
+ "chrono",
+ "hex",
+ "hmac",
+ "percent-encoding",
  "pf-core",
  "reqwest",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "pf-server"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "axum",
  "chrono",
+ "cron",
  "mime_guess",
  "pf-checker",
  "pf-converter",
@@ -1639,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "pf-storage"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "blake3",
  "chrono",

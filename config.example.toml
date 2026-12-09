@@ -35,6 +35,13 @@ enable_unlock = true
 enable_speed = true
 # 默认 0.5 Mbps 门槛，过滤 0.0Mbps 无效/极慢节点
 min_speed_mbps = 0.5
+# v0.8.0：测速地址池（可选；留空 = 内置池 + speed_test_url，按节点哈希分散选择）
+# speed_test_urls = [
+#   "https://speed.cloudflare.com/__down?bytes=8388608",
+#   "https://cachefly.cachefly.net/10mb.test",
+# ]
+# v0.8.0：Scamalytics IP 欺诈风险分（0-100，影响评分与排序；默认关闭以节省请求）
+enable_ip_risk = false
 # 内核找不到时自动回退可执行文件同目录（Windows: sing-box.exe / mihomo.exe）
 # 内核解析优先级（v0.7.1）：配置路径 → PATH → 本机已装代理软件携带内核（命中则自动删除包内捆绑副本防重复）
 # → 包内捆绑内核 → ./data/kernels 缓存 → 自动下载
@@ -43,7 +50,7 @@ singbox_bin = "sing-box"
 geoip_db_path = "./data/GeoLite2-Country.mmdb"
 asn_db_path = "./data/GeoLite2-ASN.mmdb"
 
-# 1. 内置 54 源实测高产公开节点池（约 46,000+ 原始节点，自动竞速最优镜像）
+# 1. 内置 67 源实测高产公开节点池（v0.8.0 扩容，自动竞速最优镜像 + 源健康账本）
 [[collectors]]
 kind = "auto_pool"
 name = "builtin-high-yield-pool"
@@ -61,6 +68,21 @@ kind = "github_search"
 name = "gh-auto-discover-config-aggregator"
 query = "v2ray configs aggregator subscription"
 max_repos = 12
+
+# v0.8.0：远程订阅清单（每行一个订阅；支持 # 注释 / * 子清单 / ! 标记 / EOF）
+# AutoMergePublicNodes 精选源清单，一键接入数十个独立订阅
+[[collectors]]
+kind = "remote_list"
+name = "automerge-source-list"
+url = "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/sources.list"
+max_subs = 30
+
+# v0.8.0：subs-check 维护的高质量订阅清单（可作为第二路 remote_list）
+[[collectors]]
+kind = "remote_list"
+name = "subs-check-url-list"
+url = "https://raw.githubusercontent.com/beck-8/sub-urls/refs/heads/main/%E5%B0%8F%E8%80%8C%E7%BE%8E.txt"
+max_subs = 20
 
 # rename_template 可用变量：flag country speed latency unlocks ip_type name
 # v0.4.0 新增：runs（历史验证通过轮数）、age_min（验证数据年龄分钟数）
@@ -98,6 +120,16 @@ dir = "./dist"
 # method = "PUT"
 # token_env = "PF_HOOK_TOKEN"        # 可选：Bearer 鉴权环境变量名
 # content_type = "text/yaml; charset=utf-8"
+
+# v0.8.0：S3 兼容对象存储（Cloudflare R2 / MinIO / 阿里云 OSS / AWS S3）
+# [[publishers]]
+# kind = "s3"
+# endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+# bucket = "proxyforge"
+# region = "auto"                     # R2 用 auto；AWS 用 us-east-1
+# access_key_env = "PF_S3_ACCESS_KEY"
+# secret_key_env = "PF_S3_SECRET_KEY"
+# path_style = true                   # R2/MinIO 用 true；AWS 虚拟主机风格可设 false
 
 [server]
 # U1: 默认端口 7210；config.toml 缺失时直接双击 proxyforge 即可——自动生成默认配置、

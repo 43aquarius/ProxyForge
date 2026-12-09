@@ -56,12 +56,20 @@ pub enum Protocol {
         obfs_password: Option<String>,
         up_mbps: Option<u32>,
         down_mbps: Option<u32>,
+        /// 端口跳跃范围（如 "20000-30000"，来自 `hysteria2://host:443,20000-30000`）
+        #[serde(default)]
+        ports: Option<String>,
     },
     Tuic {
         uuid: String,
         password: String,
         congestion_control: Option<String>,
         udp_relay_mode: Option<String>,
+    },
+    /// 无认证或有认证的 SOCKS5 代理（订阅中常见 `socks5://user:pass@host:port`）
+    Socks5 {
+        username: Option<String>,
+        password: Option<String>,
     },
 }
 
@@ -140,6 +148,9 @@ pub struct CheckResult {
     pub asn: Option<u32>,
     pub ip_type: IpType,
     pub unlocks: UnlockFlags,
+    /// IP 欺诈风险分（0-100，越高越危险；来自 Scamalytics，仅 enable_ip_risk 时填充）
+    #[serde(default)]
+    pub ip_risk: Option<u8>,
     pub score: f32,
     pub checked_at: Option<DateTime<Utc>>,
     /// R2: 历史累计验证通过轮数（来自 SQLite 账本，用于稳定核分层发布）

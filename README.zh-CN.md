@@ -16,7 +16,7 @@
 
 ---
 
-**ProxyForge** 是一台持续运转的代理节点锻造引擎：从 54+ 个公开高产源自动采集，让每个候选节点通过四层真连检测与**双内核交叉终验**，最终以 Clash / Sing-box / Base64 订阅的形式分发——并附带内嵌 Web 控制台、二维码分享与国家或地区定向采集。
+**ProxyForge** 是一台持续运转的代理节点锻造引擎：从 67 个内置公开高产源与远程订阅清单自动采集，让每个候选节点通过四层真连检测与**双内核交叉终验**，最终以 Clash / Sing-box / Base64 订阅的形式分发——并附带内嵌 Web 控制台、二维码分享与国家或地区定向采集。
 
 无需注册账号，无需配置任何 API。下载、双击，你就拥有了一条会自我刷新的"活"订阅。
 
@@ -36,13 +36,13 @@
 
 | 阶段 | 做了什么 | 为什么重要 |
 | --- | --- | --- |
-| **1. 多源采集** | 54+ 内置高产源、GitHub 仓库自动发现（双路搜索 16+12 仓）、Telegram 频道爬取，jsDelivr / ghfast / ghproxy 多镜像竞速 | 每轮数千原始候选，零手工配置 |
-| **2. 指纹去重** | 全协议解析（VLESS-Reality / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC，明文 URI / Base64 / Clash YAML），blake3 结构化指纹 | 10 个源重复宣传的同一节点只算一个，O(1) 内存去重 |
+| **1. 多源采集** | 67 个内置高产源、远程订阅清单（AutoMergePublicNodes / subs-check 精选清单，一行一个订阅）、GitHub 仓库自动发现（双路搜索 16+12 仓）、Telegram 频道爬取，jsDelivr / ghfast / ghproxy 多镜像竞速，另有源健康账本（连续失败的源 7 天内自动跳过） | 每轮数万原始候选，零手工配置 |
+| **2. 指纹去重** | 全协议解析（VLESS-Reality / VMess / Trojan / Shadowsocks / 带端口跳跃的 Hysteria2 / TUIC / SOCKS5，明文 URI / Base64 / Clash YAML），blake3 结构化指纹 | 10 个源重复宣传的同一节点只算一个，O(1) 内存去重 |
 | **3. L1 TCP 预筛** | 纯 Rust 1000 并发握手预筛，UDP/QUIC 协议自动放行 | 拉起内核之前先廉价剔除不可达端点 |
 | **4. L2 真连测活** | 常驻 sing-box 内核加载候选，逐节点建立真实代理连接探测 | 干掉"TCP 通但协议死"的假活节点 |
-| **5. L3/L4 测速画像** | 流式真实下载测速、GeoIP 定国、住宅/机房 IP 识别、10 项流媒体与 AI 解锁探测（Netflix、Disney+、YouTube、TikTok、OpenAI、Claude、Gemini…） | 节点带国旗与真实能力命名，而不是营销标签 |
+| **5. L3/L4 测速画像** | 分布式测速地址池真实下载测速、GeoIP 定国、住宅/机房 IP 识别、10 项流媒体与 AI 解锁探测（Netflix、Disney+、YouTube、TikTok、Spotify、Prime Video、HBO Max、OpenAI、Claude、Gemini），可选 Scamalytics IP 欺诈分 | 节点带国旗与真实能力命名，而不是营销标签 |
 | **6. L5 双内核终验** | 最终名单再用 **mihomo (Clash Meta)** 复验一遍，双内核全过才发布 | 导入 Clash 的节点在 Clash 里真的能用 |
-| **7. 发布分发** | Clash Meta YAML、Sing-box JSON、Base64 订阅；国旗命名、稳定核分层、防删池 | 三种格式，同一份事实 |
+| **7. 发布分发** | Clash Meta YAML、Sing-box JSON、Base64 订阅；本地 / GitHub Gist / WebDAV / HTTP Webhook / S3 兼容（R2、MinIO、OSS）发布；国旗命名、稳定核分层、防删池 | 三种格式、五类后端，同一份事实 |
 
 ## Web 控制台
 
@@ -105,6 +105,8 @@ mihomo / sing-box 内核已随包附带。若本机装有 Clash Verge / FlClash 
 [checker]
 target_nodes = 400          # 凑够这么多可用节点后提前收尾
 dual_kernel_reverify = true # 最终名单必须同时通过 sing-box 与 mihomo
+enable_ip_risk = false      # 可选：Scamalytics IP 欺诈分
+# speed_test_urls = ["https://speed.cloudflare.com/__down?bytes=8388608", ...]
 
 [engine]
 retain_days = 3             # 保留近 N 天验证通过的节点（防删池）
@@ -120,6 +122,26 @@ cron = "0 0 */4 * * *"      # 每 4 小时全量复验
 
 # 可选：显式指定代理（不填则自动探测本机代理）
 # proxy_url = "http://127.0.0.1:7890"
+
+# v0.8.0 远程订阅清单（一行一个订阅）
+[[collectors]]
+kind = "remote_list"
+name = "automerge-sources"
+url = "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/sources.list"
+max_subs = 30
+```
+
+发布支持 `local`、`github_gist`、`webdav`、`http_hook`，以及 v0.8.0 的 `s3`（SigV4，适配 Cloudflare R2 / MinIO / 阿里云 OSS / AWS S3）：
+
+```toml
+[[publishers]]
+kind = "s3"
+endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+bucket = "proxyforge"
+region = "auto"
+access_key_env = "PF_S3_ACCESS_KEY"
+secret_key_env = "PF_S3_SECRET_KEY"
+path_style = true
 ```
 
 ### CLI 速查

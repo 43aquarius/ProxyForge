@@ -74,7 +74,7 @@ impl MihomoBatchEngine {
             .arg("-f")
             .arg(&config_path)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
@@ -90,7 +90,15 @@ impl MihomoBatchEngine {
                 if let Some(mut stderr) = child.stderr.take() {
                     let _ = stderr.read_to_string(&mut err_buf).await;
                 }
-                let snippet: String = err_buf.lines().take(5).collect::<Vec<_>>().join(" | ");
+                if let Some(mut stdout) = child.stdout.take() {
+                    let mut out_buf = String::new();
+                    let _ = stdout.read_to_string(&mut out_buf).await;
+                    if !out_buf.trim().is_empty() {
+                        err_buf.push_str(" | stdout: ");
+                        err_buf.push_str(&out_buf);
+                    }
+                }
+                let snippet: String = err_buf.lines().take(8).collect::<Vec<_>>().join(" | ");
                 return Err(SpawnError::Other(CoreError::Checker(format!(
                     "mihomo exited early ({status}): {snippet}"
                 ))));
@@ -118,7 +126,15 @@ impl MihomoBatchEngine {
         if let Some(mut stderr) = child.stderr.take() {
             let _ = timeout(Duration::from_millis(300), stderr.read_to_string(&mut err_buf)).await;
         }
-        let snippet: String = err_buf.lines().take(5).collect::<Vec<_>>().join(" | ");
+        if let Some(mut stdout) = child.stdout.take() {
+            let mut out_buf = String::new();
+            let _ = timeout(Duration::from_millis(300), stdout.read_to_string(&mut out_buf)).await;
+            if !out_buf.trim().is_empty() {
+                err_buf.push_str(" | stdout: ");
+                err_buf.push_str(&out_buf);
+            }
+        }
+        let snippet: String = err_buf.lines().take(8).collect::<Vec<_>>().join(" | ");
         Err(SpawnError::Other(CoreError::Checker(format!(
             "mihomo failed to listen on 127.0.0.1:{probe_port} within startup window ({snippet})"
         ))))
@@ -250,6 +266,7 @@ fn try_node_to_mihomo_proxy(node: &NodeIR, name: &str) -> Option<Value> {
             password,
             obfs,
             obfs_password,
+            ports,
             ..
         } => {
             if password.is_empty() {
@@ -263,14 +280,37 @@ fn try_node_to_mihomo_proxy(node: &NodeIR, name: &str) -> Option<Value> {
             if let Some(op) = obfs_password.as_deref().filter(|s| !s.is_empty()) {
                 map.insert("obfs-password".into(), Value::String(op.to_string()));
             }
+            if let Some(p) = ports.as_deref().filter(|s| !s.is_empty()) {
+                map.insert("ports".into(), Value::String(p.to_string()));
+            }
         }
-        Protocol::Tuic { uuid, password, .. } => {
+        Protocol::Tuic {
+            uuid,
+            password,
+            congestion_control,
+            udp_relay_mode,
+        } => {
             if !is_valid_uuid(uuid) {
                 return None;
             }
             map.insert("type".into(), Value::String("tuic".into()));
             map.insert("uuid".into(), Value::String(uuid.trim().to_string()));
             map.insert("password".into(), Value::String(password.clone()));
+            if let Some(cc) = congestion_control.as_deref().filter(|s| !s.is_empty()) {
+                map.insert("congestion-controller".into(), Value::String(cc.to_string()));
+            }
+            if let Some(mode) = udp_relay_mode.as_deref().filter(|s| !s.is_empty()) {
+                map.insert("udp-relay-mode".into(), Value::String(mode.to_string()));
+            }
+        }
+        Protocol::Socks5 { username, password } => {
+            map.insert("type".into(), Value::String("socks5".into()));
+            if let Some(u) = username.as_deref().filter(|s| !s.is_empty()) {
+                map.insert("username".into(), Value::String(u.to_string()));
+            }
+            if let Some(p) = password.as_deref().filter(|s| !s.is_empty()) {
+                map.insert("password".into(), Value::String(p.to_string()));
+            }
         }
     }
 
@@ -341,7 +381,7 @@ fn apply_transport(map: &mut Map<String, Value>, transport: &TransportConfig) ->
             map.insert(
                 "http-opts".into(),
                 json!({
-                    "path": path,
+                    "path": [path],
                     "host": host,
                 }),
             );

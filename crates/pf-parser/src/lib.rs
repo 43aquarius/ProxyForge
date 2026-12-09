@@ -22,6 +22,30 @@ fn is_public_server(server: &str) -> bool {
     true
 }
 
+/// 清洗公开订阅里常见的推广/套餐尾巴（如“剩余流量：xx GB”“官网：xxx”），仅保留可读节点名。
+fn sanitize_name(raw: &str) -> String {
+    let mut s = raw.trim();
+    const MARKERS: &[&str] = &[
+        "剩余流量", "套餐到期", "距离下次重置", "下次重置", "流量重置", "官网", "客服",
+        "紧急通知", "TG群", "电报", "邀请码", "优惠码", "折扣码", "续费", "广告",
+    ];
+    for marker in MARKERS {
+        if let Some(idx) = s.find(marker) {
+            s = s[..idx].trim();
+        }
+    }
+    let cleaned: String = s.chars().filter(|c| !c.is_control()).collect();
+    let cleaned = cleaned.trim_matches(|c: char| {
+        matches!(c, '|' | '丨' | '·' | '-' | '_' | '=' | '/' | '\\' | ' ')
+    });
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        raw.trim().to_string()
+    } else {
+        collapsed.chars().take(80).collect()
+    }
+}
+
 pub struct UnifiedParser;
 
 impl Parser for UnifiedParser {
@@ -29,7 +53,7 @@ impl Parser for UnifiedParser {
         let mut nodes = Vec::new();
         let text = payload.content.trim();
 
-        // 1. 直接按行解析明文 URI（vmess/vless/trojan/ss/hy2/tuic）
+        // 1. 直接按行解析明文 URI（vmess/vless/trojan/ss/hy2/tuic/socks5）
         for line in text.lines() {
             if let Some(node) = uri::parse_uri(line, &payload.source_name) {
                 nodes.push(node);
@@ -52,7 +76,14 @@ impl Parser for UnifiedParser {
             }
         }
 
-        nodes.into_iter().filter(|n| is_public_server(&n.server)).collect()
+        nodes
+            .into_iter()
+            .filter(|n| is_public_server(&n.server))
+            .map(|mut n| {
+                n.name = sanitize_name(&n.name);
+                n
+            })
+            .collect()
     }
 }
 
@@ -126,14 +157,23 @@ fn parse_clash_proxy_item(p: &Value, source: &str) -> Option<NodeIR> {
             password: str_field(p, "password")?.to_string(),
             obfs: str_field(p, "obfs").map(str::to_string),
             obfs_password: str_field(p, "obfs-password").map(str::to_string),
-            up_mbps: None,
-            down_mbps: None,
+            up_mbps: u16_field(p, "up")
+                .or_else(|| u16_field(p, "up-mbps"))
+                .map(|v| v as u32),
+            down_mbps: u16_field(p, "down")
+                .or_else(|| u16_field(p, "down-mbps"))
+                .map(|v| v as u32),
+            ports: str_field(p, "ports").map(str::to_string),
         },
         "tuic" => Protocol::Tuic {
             uuid: str_field(p, "uuid")?.to_string(),
             password: str_field(p, "password").unwrap_or_default().to_string(),
             congestion_control: str_field(p, "congestion-controller").map(str::to_string),
             udp_relay_mode: str_field(p, "udp-relay-mode").map(str::to_string),
+        },
+        "socks5" | "socks" => Protocol::Socks5 {
+            username: str_field(p, "username").map(str::to_string),
+            password: str_field(p, "password").map(str::to_string),
         },
         _ => return None,
     };
@@ -198,6 +238,55 @@ fn parse_clash_proxy_item(p: &Value, source: &str) -> Option<NodeIR> {
                 .to_string();
             Some(TransportConfig::Grpc { service_name })
         }
+        Some("h2") | Some("http") => {
+            // mihomo 用 network:http + http-opts；部分源用 network:h2 + h2-opts
+            let opts = p.get("h2-opts").or_else(|| p.get("http-opts"));
+            let path = opts
+                .and_then(|o| o.get("path"))
+                .and_then(|v| match v.as_str() {
+                    Some(s) => Some(s.to_string()),
+                    None => v
+                        .as_sequence()
+                        .and_then(|seq| seq.first())
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                })
+                .unwrap_or_else(|| "/".to_string())
+                .to_string();
+            let host = opts
+                .and_then(|o| o.get("host"))
+                .and_then(|h| match h.as_str() {
+                    Some(s) => Some(s.to_string()),
+                    None => h.as_sequence().map(|seq| {
+                        seq.iter()
+                            .filter_map(|x| x.as_str())
+                            .map(|s| s.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    }),
+                })
+                .unwrap_or_default();
+            Some(TransportConfig::H2 {
+                path,
+                host: host
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            })
+        }
+        Some("httpupgrade") => {
+            let opts = p.get("httpupgrade-opts");
+            Some(TransportConfig::HttpUpgrade {
+                path: opts
+                    .and_then(|o| str_field(o, "path"))
+                    .unwrap_or("/")
+                    .to_string(),
+                host: opts
+                    .and_then(|o| str_field(o, "host"))
+                    .map(str::to_string),
+            })
+        }
         _ => None,
     };
 
@@ -241,6 +330,7 @@ impl Deduplicator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
     use chrono::Utc;
 
     #[test]
@@ -284,8 +374,86 @@ proxies:
     }
 
     #[test]
+    fn test_parse_socks5_and_hy2_port_hopping() {
+        let raw = "socks5://user:pass@1.2.3.4:1080#socks-node\n\
+                   hysteria2://pw@example.com:443,20000-30000?sni=example.com#hy2-hop";
+        let payload = RawPayload {
+            source_name: "test".into(),
+            content: raw.into(),
+            fetched_at: Utc::now(),
+        };
+        let nodes = UnifiedParser.parse(&payload);
+        assert_eq!(nodes.len(), 2);
+
+        match &nodes[0].protocol {
+            Protocol::Socks5 { username, password } => {
+                assert_eq!(username.as_deref(), Some("user"));
+                assert_eq!(password.as_deref(), Some("pass"));
+            }
+            other => panic!("expected socks5, got {other:?}"),
+        }
+        match &nodes[1].protocol {
+            Protocol::Hysteria2 { ports, .. } => {
+                assert_eq!(ports.as_deref(), Some("20000-30000"));
+            }
+            other => panic!("expected hysteria2, got {other:?}"),
+        }
+        assert_eq!(nodes[1].port, 443);
+    }
+
+    #[test]
+    fn test_trojan_ws_transport() {
+        let raw = "trojan://pw@example.com:443?type=ws&host=cdn.example.com&path=%2Fws&sni=example.com#tr-ws";
+        let payload = RawPayload {
+            source_name: "test".into(),
+            content: raw.into(),
+            fetched_at: Utc::now(),
+        };
+        let nodes = UnifiedParser.parse(&payload);
+        assert_eq!(nodes.len(), 1);
+        match &nodes[0].transport {
+            Some(TransportConfig::Ws { path, headers }) => {
+                assert_eq!(path, "/ws");
+                assert_eq!(headers.get("Host").map(String::as_str), Some("cdn.example.com"));
+            }
+            other => panic!("expected ws transport, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_vmess_h2_transport() {
+        let vm = serde_json::json!({
+            "v": "2", "ps": "h2-node", "add": "example.com", "port": "443",
+            "id": "11111111-2222-3333-4444-555555555555", "aid": "0", "scy": "auto",
+            "net": "h2", "host": "a.example.com,b.example.com", "path": "/h2",
+            "tls": "tls", "sni": "example.com"
+        });
+        let raw = format!("vmess://{}", base64::engine::general_purpose::STANDARD.encode(vm.to_string()));
+        let payload = RawPayload {
+            source_name: "test".into(),
+            content: raw,
+            fetched_at: Utc::now(),
+        };
+        let nodes = UnifiedParser.parse(&payload);
+        assert_eq!(nodes.len(), 1);
+        match &nodes[0].transport {
+            Some(TransportConfig::H2 { path, host }) => {
+                assert_eq!(path, "/h2");
+                assert_eq!(host, &vec!["a.example.com".to_string(), "b.example.com".to_string()]);
+            }
+            other => panic!("expected h2 transport, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_sanitize_promo_tail() {
+        assert_eq!(sanitize_name("香港 01 | 剩余流量：100GB"), "香港 01");
+        assert_eq!(sanitize_name("日本 02 官网：xxx.com"), "日本 02");
+        assert_eq!(sanitize_name("新加坡-节点"), "新加坡-节点");
+    }
+
+    #[test]
     fn test_ss2022_percent_decode_and_validation() {
-        // 32-byte key base64 ends with '=' which is often percent-encoded as '%3D'
         let valid_uri = "ss://2022-blake3-chacha20-poly1305:8yO3vN4qR7tU9wX2yZ5aB8cD1eF4gH7jK0lM3BaZo5Y%3D@47.254.167.157:443#SS2022_OK";
         let p1 = RawPayload {
             source_name: "test".into(),

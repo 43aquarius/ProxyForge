@@ -222,9 +222,44 @@ pub fn share_uri(node: &NodeIR) -> Option<String> {
                         q.push(format!("fp={}", qval(fp)));
                     }
                 }
+                if !tls.alpn.is_empty() {
+                    q.push(format!("alpn={}", qval(&tls.alpn.join(","))));
+                }
                 if tls.insecure {
                     q.push("allowInsecure=1".to_string());
                 }
+            }
+            match node.transport.as_ref() {
+                Some(TransportConfig::Ws { path, headers }) => {
+                    q.push("type=ws".to_string());
+                    if let Some(host) = headers.get("Host") {
+                        if !host.is_empty() {
+                            q.push(format!("host={}", qval(host)));
+                        }
+                    }
+                    q.push(format!("path={}", qval(path)));
+                }
+                Some(TransportConfig::Grpc { service_name }) => {
+                    q.push("type=grpc".to_string());
+                    q.push(format!("serviceName={}", qval(service_name)));
+                }
+                Some(TransportConfig::HttpUpgrade { path, host }) => {
+                    q.push("type=httpupgrade".to_string());
+                    if let Some(h) = host {
+                        if !h.is_empty() {
+                            q.push(format!("host={}", qval(h)));
+                        }
+                    }
+                    q.push(format!("path={}", qval(path)));
+                }
+                Some(TransportConfig::H2 { path, host }) => {
+                    q.push("type=h2".to_string());
+                    if !host.is_empty() {
+                        q.push(format!("host={}", qval(&host.join(","))));
+                    }
+                    q.push(format!("path={}", qval(path)));
+                }
+                None => {}
             }
             let query = if q.is_empty() {
                 String::new()
@@ -240,13 +275,22 @@ pub fn share_uri(node: &NodeIR) -> Option<String> {
                 frag_part
             ))
         }
-        Protocol::Hysteria2 { password, obfs, obfs_password, .. } => {
+        Protocol::Hysteria2 {
+            password,
+            obfs,
+            obfs_password,
+            ports,
+            ..
+        } => {
             let mut q: Vec<String> = Vec::new();
             if let Some(tls) = &node.tls {
                 if let Some(sni) = &tls.sni {
                     if !sni.is_empty() {
                         q.push(format!("sni={}", qval(sni)));
                     }
+                }
+                if !tls.alpn.is_empty() {
+                    q.push(format!("alpn={}", qval(&tls.alpn.join(","))));
                 }
                 if tls.insecure {
                     q.push("insecure=1".to_string());
@@ -267,11 +311,14 @@ pub fn share_uri(node: &NodeIR) -> Option<String> {
             } else {
                 format!("?{}", q.join("&"))
             };
+            let authority = match ports.as_deref().filter(|p| !p.is_empty()) {
+                Some(p) => format!("{}:{},{}", node.server, node.port, p),
+                None => format!("{}:{}", node.server, node.port),
+            };
             Some(format!(
-                "hysteria2://{}@{}:{}{}#{}",
+                "hysteria2://{}@{}{}#{}",
                 userinfo(password),
-                node.server,
-                node.port,
+                authority,
                 query,
                 frag_part
             ))
@@ -314,6 +361,22 @@ pub fn share_uri(node: &NodeIR) -> Option<String> {
                 node.server,
                 node.port,
                 query,
+                frag_part
+            ))
+        }
+        Protocol::Socks5 { username, password } => {
+            let userinfo_part = match (username.as_deref(), password.as_deref()) {
+                (Some(u), Some(p)) if !u.is_empty() && !p.is_empty() => {
+                    format!("{}:{}@", userinfo(u), userinfo(p))
+                }
+                (Some(u), _) if !u.is_empty() => format!("{}@", userinfo(u)),
+                _ => String::new(),
+            };
+            Some(format!(
+                "socks5://{}{}:{}#{}",
+                userinfo_part,
+                node.server,
+                node.port,
                 frag_part
             ))
         }
@@ -440,6 +503,26 @@ mod tests {
         assert!(u.starts_with("tuic://tuic-uuid-01:tuicpass@tuic.example.com:443?"));
         assert!(u.contains("congestion_control=bbr&udp_relay_mode=native"));
         assert!(u.contains("allow_insecure=1"));
+    }
+
+    #[test]
+    fn hy2_port_hopping_and_socks5_roundtrip() {
+        let (h, _) = roundtrip(
+            "hysteria2://pw@example.com:443,20000-30000?sni=example.com#hy2-hop",
+        );
+        assert!(h.contains("example.com:443,20000-30000"), "port hopping kept: {h}");
+        let (s, _) = roundtrip("socks5://user:pass@socks.example.com:1080#socks");
+        assert!(s.starts_with("socks5://user:pass@socks.example.com:1080#socks"), "{s}");
+    }
+
+    #[test]
+    fn trojan_ws_transport_roundtrip() {
+        let (t, _) = roundtrip(
+            "trojan://pw@example.com:443?type=ws&host=cdn.example.com&path=%2Fws&sni=example.com#tr-ws",
+        );
+        assert!(t.contains("type=ws"));
+        assert!(t.contains("host=cdn.example.com"));
+        assert!(t.contains("path=%2Fws"));
     }
 
     #[test]

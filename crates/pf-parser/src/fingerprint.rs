@@ -28,17 +28,34 @@ pub fn compute_fingerprint(node: &NodeIR) -> NodeFingerprint {
             hasher.update(b"trojan:");
             hasher.update(password.as_bytes());
         }
-        Protocol::Hysteria2 { password, obfs, .. } => {
+        Protocol::Hysteria2 {
+            password,
+            obfs,
+            ports,
+            ..
+        } => {
             hasher.update(b"hy2:");
             hasher.update(password.as_bytes());
             if let Some(o) = obfs {
                 hasher.update(o.as_bytes());
+            }
+            if let Some(p) = ports {
+                hasher.update(p.as_bytes());
             }
         }
         Protocol::Tuic { uuid, password, .. } => {
             hasher.update(b"tuic:");
             hasher.update(uuid.to_lowercase().as_bytes());
             hasher.update(password.as_bytes());
+        }
+        Protocol::Socks5 { username, password } => {
+            hasher.update(b"socks5:");
+            if let Some(u) = username {
+                hasher.update(u.as_bytes());
+            }
+            if let Some(p) = password {
+                hasher.update(p.as_bytes());
+            }
         }
     }
 

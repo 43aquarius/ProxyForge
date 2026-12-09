@@ -158,6 +158,7 @@ impl CheckPipeline {
         let unlock_stage = Arc::new(UnlockAndGeoStage::new(
             self.config.geoip_db_path.as_deref(),
             self.config.asn_db_path.as_deref(),
+            self.config.enable_ip_risk,
         ));
         // 测速阶段内部记录实测速率但不丢弃 L2 存活节点，由汇总层统一做门槛筛选与 N6 min_publish 保底降档
         let speed_stage = Arc::new(SpeedTestStage::new(
@@ -165,6 +166,7 @@ impl CheckPipeline {
             0.0,
             self.config.speed_max_bytes,
             Duration::from_millis(self.config.speed_timeout_ms),
+            self.config.speed_test_urls.clone(),
         ));
         let speed_sem = Arc::new(Semaphore::new(self.config.speed_concurrency.max(1)));
         let unlock_sem = Arc::new(Semaphore::new(self.config.unlock_concurrency.max(1)));
@@ -663,6 +665,7 @@ fn proto_tag(p: &Protocol) -> &'static str {
         Protocol::Trojan { .. } => "trojan",
         Protocol::Hysteria2 { .. } => "hysteria2",
         Protocol::Tuic { .. } => "tuic",
+        Protocol::Socks5 { .. } => "socks5",
     }
 }
 

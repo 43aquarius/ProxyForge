@@ -16,7 +16,7 @@
 
 ---
 
-**ProxyForge** is a high-performance engine that continuously discovers, verifies, and distributes working proxy nodes. It aggregates 54+ curated public sources, runs every candidate through a four-layer real-connection pipeline with **dual-kernel cross-verification**, and ships the survivors as ready-to-use Clash / Sing-box / Base64 subscriptions — with a built-in web console, QR sharing, and country-level targeting.
+**ProxyForge** is a high-performance engine that continuously discovers, verifies, and distributes working proxy nodes. It aggregates 67 built-in public sources plus remote subscription lists, runs every candidate through a four-layer real-connection pipeline with **dual-kernel cross-verification**, and ships the survivors as ready-to-use Clash / Sing-box / Base64 subscriptions — with a built-in web console, QR sharing, and country-level targeting.
 
 No accounts. No APIs to configure. Download, double-click, and you have a living subscription that keeps refreshing itself.
 
@@ -36,13 +36,13 @@ No accounts. No APIs to configure. Download, double-click, and you have a living
 
 | Stage | What happens | Why it matters |
 | --- | --- | --- |
-| **1. Collection** | 54+ built-in high-yield sources, GitHub repo auto-discovery (two search lanes, 16+12 repos), Telegram channel crawling, mirror racing across jsDelivr / ghfast / ghproxy | Thousands of raw candidates per run without any manual configuration |
-| **2. Dedup** | Full-protocol parsing (VLESS-Reality / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC, plain URI / Base64 / Clash YAML) with blake3 structural fingerprints | The same node advertised by 10 sources counts once; O(1) memory dedup |
+| **1. Collection** | 67 built-in high-yield sources, remote subscription lists (AutoMergePublicNodes / subs-check curated lists, one line per sub), GitHub repo auto-discovery (two search lanes, 16+12 repos), Telegram channel crawling, mirror racing across jsDelivr / ghfast / ghproxy, plus a source-health ledger that skips dead sources for 7 days | Tens of thousands of raw candidates per run without any manual configuration |
+| **2. Dedup** | Full-protocol parsing (VLESS-Reality / VMess / Trojan / Shadowsocks / Hysteria2 with port hopping / TUIC / SOCKS5; plain URI / Base64 / Clash YAML) with blake3 structural fingerprints | The same node advertised by 10 sources counts once; O(1) memory dedup |
 | **3. L1 TCP** | Pure-Rust 1,000-concurrent handshake pre-filter; UDP/QUIC protocols pass automatically | Cheap rejection of unreachable endpoints before spinning up kernels |
 | **4. L2 Liveness** | A resident sing-box kernel loads candidates and probes each through a real proxy connection | Eliminates "TCP-alive but protocol-dead" nodes |
-| **5. L3/L4 Profiling** | Streaming download speed test, GeoIP country lookup, residential vs datacenter classification, 10 streaming/AI unlock probes (Netflix, Disney+, YouTube, TikTok, OpenAI, Claude, Gemini…) | Nodes are named with flags and real capabilities, not marketing labels |
+| **5. L3/L4 Profiling** | Streaming download speed test across a distributed speed-test pool, GeoIP country lookup, residential vs datacenter classification, 10 streaming/AI unlock probes (Netflix, Disney+, YouTube, TikTok, Spotify, Prime Video, HBO Max, OpenAI, Claude, Gemini), optional Scamalytics IP-fraud scoring | Nodes are named with flags and real capabilities, not marketing labels |
 | **6. L5 Final verify** | The final list is verified again through **mihomo (Clash Meta)**; only nodes passing both kernels are published | What you import into Clash actually works in Clash |
-| **7. Publish** | Clash Meta YAML, Sing-box JSON, Base64 subscription; flag naming, stable-core tiering, retention pool | Three formats, one source of truth |
+| **7. Publish** | Clash Meta YAML, Sing-box JSON, Base64 subscription; local / GitHub Gist / WebDAV / HTTP hook / S3-compatible (R2, MinIO, OSS) publishing; flag naming, stable-core tiering, retention pool | Three formats, five distribution backends, one source of truth |
 
 ## The Web Console
 
@@ -105,6 +105,8 @@ A complete `config.toml` is generated on first run. The knobs you are most likel
 [checker]
 target_nodes = 400          # stop early once this many nodes pass
 dual_kernel_reverify = true # final list must pass both sing-box and mihomo
+enable_ip_risk = false      # optional Scamalytics IP-fraud scoring
+# speed_test_urls = ["https://speed.cloudflare.com/__down?bytes=8388608", ...]
 
 [engine]
 retain_days = 3             # keep nodes verified within N days (anti-vanish pool)
@@ -120,6 +122,26 @@ cron = "0 0 */4 * * *"      # full re-verification every 4 hours
 
 # Optional: pin a proxy explicitly (auto-detection is used when omitted)
 # proxy_url = "http://127.0.0.1:7890"
+
+# v0.8.0 remote subscription list (one URL per line)
+[[collectors]]
+kind = "remote_list"
+name = "automerge-sources"
+url = "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/sources.list"
+max_subs = 30
+```
+
+Publishing supports `local`, `github_gist`, `webdav`, `http_hook`, and v0.8.0 `s3` (SigV4; Cloudflare R2 / MinIO / Alibaba OSS / AWS S3):
+
+```toml
+[[publishers]]
+kind = "s3"
+endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+bucket = "proxyforge"
+region = "auto"
+access_key_env = "PF_S3_ACCESS_KEY"
+secret_key_env = "PF_S3_SECRET_KEY"
+path_style = true
 ```
 
 ### CLI Reference
