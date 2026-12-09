@@ -235,6 +235,19 @@ fn next_cron_timestamp(cron_expr: Option<&str>) -> Option<i64> {
         .map(|dt| dt.timestamp())
 }
 
+/// 由 cron 表达式推导订阅自动更新间隔（小时），用于 `profile-update-interval` 响应头
+fn cron_interval_hours(cron_expr: Option<&str>) -> Option<u64> {
+    let expr = cron_expr?.trim();
+    if expr.is_empty() {
+        return None;
+    }
+    let schedule: cron::Schedule = expr.parse().ok()?;
+    let mut upcoming = schedule.upcoming(chrono::Utc);
+    let first = upcoming.next()?;
+    let second = upcoming.next()?;
+    Some((second - first).num_minutes().max(1) as u64)
+}
+
 fn build_subscription_userinfo(
     cron_expr: Option<&str>,
     last_update: Option<DateTime<Utc>>,
@@ -305,7 +318,11 @@ async fn handle_subscription(
             )) {
                 out_headers.insert("subscription-userinfo", v);
             }
-            out_headers.insert("profile-update-interval", HeaderValue::from_static("6"));
+            if let Some(hours) = cron_interval_hours(state.engine.config().server.cron.as_deref()) {
+                if let Ok(v) = HeaderValue::from_str(&hours.to_string()) {
+                    out_headers.insert("profile-update-interval", v);
+                }
+            }
             out_headers.insert("profile-title", HeaderValue::from_static("ProxyForge"));
             (out_headers, body).into_response()
         }
