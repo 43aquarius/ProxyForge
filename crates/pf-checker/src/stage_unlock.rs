@@ -21,6 +21,25 @@ pub struct HboMaxProbe;
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const PROBE_TIMEOUT: Duration = Duration::from_millis(2800);
+/// 解锁探针 HTML 响应体读取上限（512 KiB），防止并发抓取大型首页时堆内存暴涨
+const MAX_PROBE_BODY_BYTES: usize = 512 * 1024;
+
+async fn read_body_capped(mut resp: reqwest::Response, max_bytes: usize) -> Option<String> {
+    let mut buf = Vec::with_capacity(16 * 1024);
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        if chunk.len() <= remaining {
+            buf.extend_from_slice(&chunk);
+        } else {
+            buf.extend_from_slice(&chunk[..remaining]);
+            break;
+        }
+    }
+    Some(String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
 
 #[async_trait]
 impl UnlockProbe for NetflixProbe {
@@ -132,7 +151,7 @@ impl UnlockProbe for GeminiProbe {
             .await
         {
             Ok(resp) if resp.status().is_success() => {
-                if let Ok(body) = resp.text().await {
+                if let Some(body) = read_body_capped(resp, MAX_PROBE_BODY_BYTES).await {
                     !body.contains("Gemini isn't currently supported in your country")
                 } else {
                     false
@@ -157,7 +176,7 @@ impl UnlockProbe for YouTubePremProbe {
             .await
         {
             Ok(resp) if resp.status().is_success() => {
-                if let Ok(body) = resp.text().await {
+                if let Some(body) = read_body_capped(resp, MAX_PROBE_BODY_BYTES).await {
                     !body.contains("YouTube Premium is not available in your country")
                 } else {
                     false
@@ -182,7 +201,7 @@ impl UnlockProbe for TikTokProbe {
             .await
         {
             Ok(resp) if resp.status().is_success() => {
-                if let Ok(body) = resp.text().await {
+                if let Some(body) = read_body_capped(resp, MAX_PROBE_BODY_BYTES).await {
                     body.contains("\"region\":\"") && !body.contains("\"region\":\"CN\"")
                 } else {
                     false
@@ -207,7 +226,7 @@ impl UnlockProbe for SpotifyProbe {
             .await
         {
             Ok(resp) if resp.status().is_success() => {
-                let body = resp.text().await.unwrap_or_default();
+                let body = read_body_capped(resp, MAX_PROBE_BODY_BYTES).await.unwrap_or_default();
                 !body.contains("not available in your country")
             }
             _ => false,
@@ -230,7 +249,7 @@ impl UnlockProbe for PrimeVideoProbe {
             .await
         {
             Ok(resp) if resp.status().is_success() => {
-                let body = resp.text().await.unwrap_or_default();
+                let body = read_body_capped(resp, MAX_PROBE_BODY_BYTES).await.unwrap_or_default();
                 !body.contains("not available in your country")
                     && !body.contains("onthefrontlines")
             }
@@ -254,7 +273,7 @@ impl UnlockProbe for HboMaxProbe {
             .await
         {
             Ok(resp) if resp.status().is_success() => {
-                let body = resp.text().await.unwrap_or_default();
+                let body = read_body_capped(resp, MAX_PROBE_BODY_BYTES).await.unwrap_or_default();
                 !body.contains("not available in your country")
                     && !body.contains("not currently available")
             }
@@ -274,15 +293,20 @@ struct IdentMeResp {
 /// L4 阶段：极速并行解锁探针 + 三路出口 IP 回显（ident.me / cf trace / ipify）+ 本地 mmdb 兜底定国别与住宅/机房画像
 pub struct UnlockAndGeoStage {
     probes: Vec<Arc<dyn UnlockProbe>>,
-    country_reader: Option<Arc<maxminddb::Reader<Vec<u8>>>>,
-    asn_reader: Option<Arc<maxminddb::Reader<Vec<u8>>>>,
+    country_reader: Option<Arc<maxminddb::Reader<maxminddb::Mmap>>>,
+    asn_reader: Option<Arc<maxminddb::Reader<maxminddb::Mmap>>>,
     enable_ip_risk: bool,
 }
 
 impl UnlockAndGeoStage {
     pub fn new(geoip_db_path: Option<&str>, asn_db_path: Option<&str>, enable_ip_risk: bool) -> Self {
-        let country_reader = geoip_db_path.and_then(|p| maxminddb::Reader::open_readfile(p).ok().map(Arc::new));
-        let asn_reader = asn_db_path.and_then(|p| maxminddb::Reader::open_readfile(p).ok().map(Arc::new));
+        // v0.8.1：使用只读 mmap 映射 GeoLite2 mmdb（零堆分配 / 零 RssAnon 占用，内核可随时回收页缓存）
+        let country_reader = geoip_db_path.and_then(|p| {
+            maxminddb::Reader::open_mmap(p).ok().map(Arc::new)
+        });
+        let asn_reader = asn_db_path.and_then(|p| {
+            maxminddb::Reader::open_mmap(p).ok().map(Arc::new)
+        });
         if country_reader.is_none() {
             debug!("GeoIP mmdb not loaded; relying on online exit-IP GeoIP APIs");
         }
@@ -517,7 +541,7 @@ async fn query_ip_risk(client: &reqwest::Client, ip: &str, timeout: Duration) ->
     if !resp.status().is_success() {
         return None;
     }
-    let body = resp.text().await.ok()?;
+    let body = read_body_capped(resp, MAX_PROBE_BODY_BYTES).await?;
     parse_fraud_score(&body)
 }
 

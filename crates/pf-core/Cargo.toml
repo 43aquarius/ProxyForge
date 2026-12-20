@@ -18,6 +18,9 @@ flate2 = { workspace = true }
 tar = { workspace = true }
 zip = { workspace = true }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 toml = { workspace = true }
 tempfile = { workspace = true }

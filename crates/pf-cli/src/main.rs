@@ -9,6 +9,22 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+#[cfg(feature = "mimalloc-alloc")]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// v0.8.1：注册 mimalloc 激进页回收钩子（`mi_collect(true)` 立即强制回收并归还 OS 页，
+/// 配合 Linux glibc `malloc_trim(0)` 同步清理 C 库/SQLite 残留堆页）
+fn init_allocator() {
+    #[cfg(feature = "mimalloc-alloc")]
+    {
+        pf_core::memory::register_reclaim_hook(|| unsafe {
+            libmimalloc_sys::mi_collect(true);
+        });
+    }
+}
+
+
 /// U1: 双击即用默认配置——config.toml 缺失时自动生成
 /// （内置高产出池采集 → 双内核检测 → ./dist 发布 → SQLite 军火库 → :7210 控制台）
 const DEFAULT_CONFIG_TOML: &str = r#"version = 1
@@ -214,6 +230,7 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    init_allocator();
     let cli = Cli::parse();
     init_tracing(&cli.log_format);
 

@@ -84,38 +84,48 @@ impl CheckPipeline {
 
     pub async fn run_with_stats(
         &self,
-        nodes: Vec<NodeIR>,
+        mut nodes: Vec<NodeIR>,
     ) -> CoreResult<(Vec<CheckedNode>, PipelineStats)> {
         let total = nodes.len();
         if total == 0 {
             return Ok((Vec::new(), PipelineStats::default()));
         }
 
-        // === Stage L1: 纯 Rust 1000 并发 TCP 预筛（UDP/QUIC 自动放行） ===
+        // === Stage L1: 纯 Rust 分批并发 TCP 预筛（UDP/QUIC 自动放行） ===
+        // v0.8.1：按 2048 节点分批 drain 消费，每批淘汰节点即时 drop，避免 4 万节点与通过集同时驻留堆内存
         let tcp_conc = self.config.tcp_concurrency.max(1);
         let tcp_timeout_ms = self.config.tcp_timeout_ms;
         let tcp_stage = Arc::new(TcpPreScreenStage);
+        const L1_BATCH_SIZE: usize = 2048;
 
-        let mut l1_nodes: Vec<CheckedNode> = stream::iter(nodes)
-            .map(|node| {
-                let st = Arc::clone(&tcp_stage);
-                async move {
-                    let mut checked = CheckedNode::new(Arc::new(node));
-                    let ctx = CheckContext {
-                        timeout_ms: tcp_timeout_ms,
-                        proxy_client: None,
-                    };
-                    if st.check(&mut checked, &ctx).await {
-                        Some(checked)
-                    } else {
-                        None
+        let mut l1_nodes: Vec<CheckedNode> = Vec::new();
+        while !nodes.is_empty() {
+            let take = nodes.len().min(L1_BATCH_SIZE);
+            let batch: Vec<NodeIR> = nodes.drain(..take).collect();
+            let batch_passed: Vec<CheckedNode> = stream::iter(batch)
+                .map(|node| {
+                    let st = Arc::clone(&tcp_stage);
+                    async move {
+                        let mut checked = CheckedNode::new(Arc::new(node));
+                        let ctx = CheckContext {
+                            timeout_ms: tcp_timeout_ms,
+                            proxy_client: None,
+                        };
+                        if st.check(&mut checked, &ctx).await {
+                            Some(checked)
+                        } else {
+                            None
+                        }
                     }
-                }
-            })
-            .buffer_unordered(tcp_conc)
-            .filter_map(|x| async move { x })
-            .collect()
-            .await;
+                })
+                .buffer_unordered(tcp_conc)
+                .filter_map(|x| async move { x })
+                .collect()
+                .await;
+            l1_nodes.extend(batch_passed);
+        }
+        drop(nodes);
+        pf_core::memory::reclaim_memory("after_l1_tcp");
 
         let l1_count = l1_nodes.len();
         info!(total, tcp_passed = l1_count, "L1 pre-screen finished (including UDP/QUIC)");
@@ -173,18 +183,30 @@ impl CheckPipeline {
 
         let pool_size = self.config.max_singbox_nodes.clamp(100, 600);
         let max_rounds = self.config.max_rounds;
-        let all_chunks: Vec<&[CheckedNode]> = candidates.chunks(pool_size).collect();
+        // v0.8.1：按最大计划轮数提前截断 candidates，丢弃永远不会进入内核检测的尾部节点
+        if max_rounds > 0 {
+            let max_candidates = max_rounds.saturating_mul(pool_size);
+            if candidates.len() > max_candidates {
+                candidates.truncate(max_candidates);
+            }
+        }
+        candidates.shrink_to_fit();
+        drop(ip_counts);
+
+        let total_chunks = (candidates.len() + pool_size - 1) / pool_size;
         let planned_rounds = if max_rounds == 0 {
-            all_chunks.len()
+            total_chunks
         } else {
-            all_chunks.len().min(max_rounds)
+            total_chunks.min(max_rounds)
         };
 
         let mut all_l2_alive = Vec::new();
-        for (round_idx, chunk) in all_chunks.into_iter().take(planned_rounds).enumerate() {
-            if stop_flag.load(Ordering::Relaxed) {
+        for round_idx in 0..planned_rounds {
+            if stop_flag.load(Ordering::Relaxed) || candidates.is_empty() {
                 break;
             }
+            let take = candidates.len().min(pool_size);
+            let chunk: Vec<CheckedNode> = candidates.drain(..take).collect();
             info!(
                 round = round_idx + 1,
                 total_rounds = planned_rounds,
@@ -196,7 +218,7 @@ impl CheckPipeline {
 
             let round_res = self
                 .run_single_kernel_pool(
-                    chunk.to_vec(),
+                    chunk,
                     &alive_stage,
                     &speed_stage,
                     &unlock_stage,
@@ -219,6 +241,9 @@ impl CheckPipeline {
                 stage: format!("round_{}_of_{}", round_idx + 1, planned_rounds),
             });
         }
+        drop(candidates);
+        drop(unlock_stage);
+        pf_core::memory::reclaim_memory("after_check_rounds");
 
         // P1-7: 终态端点去重
         all_l2_alive = dedup_by_endpoint_keep_best(all_l2_alive);
@@ -264,6 +289,7 @@ impl CheckPipeline {
             (Vec::new(), FinalVerifyStats::default())
         };
         let final_verify_after = final_nodes.len();
+        pf_core::memory::reclaim_memory("after_final_reverify");
 
         final_nodes.sort_by(|a, b| {
             b.result

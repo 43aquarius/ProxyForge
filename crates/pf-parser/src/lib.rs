@@ -48,61 +48,134 @@ fn sanitize_name(raw: &str) -> String {
 
 pub struct UnifiedParser;
 
-impl Parser for UnifiedParser {
-    fn parse(&self, payload: &RawPayload) -> Vec<NodeIR> {
-        let mut nodes = Vec::new();
-        let text = payload.content.trim();
+impl UnifiedParser {
+    /// v0.8.1：流式解析并即时去重——边解析边按 `is_public_server` 与 `dedup` 过滤，
+    /// 避免为重复节点分配临时 `Vec<NodeIR>`，显著压低抓取阶段的峰值堆占用。
+    /// 返回本次解析出的有效（过滤前）原始节点数。
+    pub fn parse_into_dedup(
+        &self,
+        payload: &RawPayload,
+        dedup: &Deduplicator,
+        out: &mut Vec<NodeIR>,
+    ) -> usize {
+        let mut raw_count = 0usize;
+        self.parse_streaming(&payload.content, &payload.source_name, |mut node| {
+            raw_count += 1;
+            if is_public_server(&node.server) && dedup.insert(node.fingerprint) {
+                node.name = sanitize_name(&node.name);
+                out.push(node);
+            }
+        });
+        raw_count
+    }
+
+    fn parse_streaming<F>(&self, raw_content: &str, source_name: &str, mut sink: F)
+    where
+        F: FnMut(NodeIR),
+    {
+        let text = raw_content.trim();
+        let mut found_any = false;
 
         // 1. 直接按行解析明文 URI（vmess/vless/trojan/ss/hy2/tuic/socks5）
         for line in text.lines() {
-            if let Some(node) = uri::parse_uri(line, &payload.source_name) {
-                nodes.push(node);
+            if let Some(node) = uri::parse_uri(line, source_name) {
+                found_any = true;
+                sink(node);
             }
         }
 
-        // 2. 若明文 URI 为空，尝试识别 Clash YAML（proxies: [...]）
-        if nodes.is_empty() && text.contains("proxies:") {
-            nodes.extend(parse_clash_yaml(text, &payload.source_name));
+        // 2. 若明文 URI 为空，尝试识别 Clash YAML（仅切片解析 proxies: 段落，跳过海量 rules:）
+        if !found_any && text.contains("proxies:") {
+            found_any = parse_clash_yaml_streaming(text, source_name, &mut sink);
         }
 
-        // 3. 若仍为空，尝试 Base64 解码后再按行解析 URI
-        if nodes.is_empty() {
+        // 3. 若仍为空，尝试 Base64 解码后再按行解析 URI（作用域结束立即释放解码缓冲）
+        if !found_any {
             if let Some(decoded) = uri::decode_base64_flex(text) {
                 for line in decoded.lines() {
-                    if let Some(node) = uri::parse_uri(line, &payload.source_name) {
-                        nodes.push(node);
+                    if let Some(node) = uri::parse_uri(line, source_name) {
+                        sink(node);
                     }
                 }
             }
         }
-
-        nodes
-            .into_iter()
-            .filter(|n| is_public_server(&n.server))
-            .map(|mut n| {
-                n.name = sanitize_name(&n.name);
-                n
-            })
-            .collect()
     }
 }
 
-/// 解析 Clash / Clash Meta YAML 中的 proxies 节点列表
-fn parse_clash_yaml(yaml_text: &str, source: &str) -> Vec<NodeIR> {
-    let Ok(doc) = serde_yaml::from_str::<Value>(yaml_text) else {
-        return Vec::new();
-    };
-    let Some(proxies) = doc.get("proxies").and_then(|v| v.as_sequence()) else {
-        return Vec::new();
-    };
+impl Parser for UnifiedParser {
+    fn parse(&self, payload: &RawPayload) -> Vec<NodeIR> {
+        let mut nodes = Vec::new();
+        self.parse_streaming(&payload.content, &payload.source_name, |mut node| {
+            if is_public_server(&node.server) {
+                node.name = sanitize_name(&node.name);
+                nodes.push(node);
+            }
+        });
+        nodes
+    }
+}
 
-    let mut out = Vec::new();
-    for p in proxies {
-        if let Some(node) = parse_clash_proxy_item(p, source) {
-            out.push(node);
+/// 从完整 Clash YAML 中零拷贝切片提取顶层 `proxies:` 段落，跳过 `rules:` / `proxy-groups:` /
+/// `rule-providers:` 等占体积 60–80% 的无关区段，大幅降低 `serde_yaml::Value` 峰值堆分配。
+fn extract_clash_proxies_section(yaml_text: &str) -> Option<&str> {
+    let bytes = yaml_text.as_bytes();
+    let mut offset = 0usize;
+    let mut start: Option<usize> = None;
+
+    for line in yaml_text.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+
+        let stripped = line.strip_prefix('\u{feff}').unwrap_or(line);
+        if start.is_none() {
+            if let Some(after) = stripped.strip_prefix("proxies:") {
+                let rest = after.trim();
+                if rest.is_empty() || rest.starts_with('#') || rest.starts_with('[') {
+                    let bom_len = line.len() - stripped.len();
+                    start = Some(line_start + bom_len);
+                }
+            }
+        } else {
+            let trimmed = stripped.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let first = stripped.as_bytes()[0];
+            // 遇到下一个顶层键（无缩进、非列表项、非 flow 闭合符）即终止
+            if !first.is_ascii_whitespace() && first != b'-' && first != b']' && first != b'}' {
+                return Some(&yaml_text[start.unwrap()..line_start]);
+            }
         }
     }
-    out
+
+    start.map(|s| &yaml_text[s..bytes.len()])
+}
+
+/// 解析 Clash / Clash Meta YAML 中的 proxies 节点列表（流式回调）
+fn parse_clash_yaml_streaming<F>(yaml_text: &str, source: &str, sink: &mut F) -> bool
+where
+    F: FnMut(NodeIR),
+{
+    let doc = extract_clash_proxies_section(yaml_text)
+        .and_then(|section| serde_yaml::from_str::<Value>(section).ok())
+        .filter(|d| d.get("proxies").and_then(|v| v.as_sequence()).is_some())
+        .or_else(|| serde_yaml::from_str::<Value>(yaml_text).ok());
+
+    let Some(doc) = doc else {
+        return false;
+    };
+    let Some(proxies) = doc.get("proxies").and_then(|v| v.as_sequence()) else {
+        return false;
+    };
+
+    let mut found = false;
+    for p in proxies {
+        if let Some(node) = parse_clash_proxy_item(p, source) {
+            found = true;
+            sink(node);
+        }
+    }
+    found
 }
 
 fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -477,5 +550,58 @@ proxies:
             fetched_at: Utc::now(),
         };
         assert_eq!(UnifiedParser.parse(&p2).len(), 0);
+    }
+
+    #[test]
+    fn test_extract_clash_proxies_section_skips_rules() {
+        let yaml = r#"port: 7890
+dns:
+  enable: true
+proxies:
+  - name: "SG-01"
+    type: trojan
+    server: example.org
+    port: 443
+    password: secret
+proxy-groups:
+  - name: Auto
+    type: select
+rules:
+  - DOMAIN-SUFFIX,google.com,Auto
+"#;
+        let section = extract_clash_proxies_section(yaml).expect("should slice proxies section");
+        assert!(section.starts_with("proxies:"));
+        assert!(section.contains("SG-01"));
+        assert!(!section.contains("proxy-groups:"));
+        assert!(!section.contains("DOMAIN-SUFFIX"));
+
+        let payload = RawPayload {
+            source_name: "clash-slice".into(),
+            content: yaml.into(),
+            fetched_at: Utc::now(),
+        };
+        let dedup = Deduplicator::new();
+        let mut out = Vec::new();
+        let raw = UnifiedParser.parse_into_dedup(&payload, &dedup, &mut out);
+        assert_eq!(raw, 1);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "SG-01");
+    }
+
+    #[test]
+    fn test_parse_into_dedup_drops_duplicates_inline() {
+        let raw = "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443?security=reality&sni=apple.com&pbk=abc#NodeA\n\
+                   vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443?security=reality&sni=apple.com&pbk=abc#NodeB\n\
+                   vless://22222222-2222-2222-2222-222222222222@5.6.7.8:443?security=reality&sni=apple.com&pbk=abc#NodeC";
+        let payload = RawPayload {
+            source_name: "dedup-test".into(),
+            content: raw.into(),
+            fetched_at: Utc::now(),
+        };
+        let dedup = Deduplicator::new();
+        let mut out = Vec::new();
+        let raw_cnt = UnifiedParser.parse_into_dedup(&payload, &dedup, &mut out);
+        assert_eq!(raw_cnt, 3);
+        assert_eq!(out.len(), 2);
     }
 }

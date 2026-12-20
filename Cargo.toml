@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 license = "MIT"
 authors = ["ProxyForge Contributors"]
@@ -53,8 +53,13 @@ hex = "0.4"
 sha2 = "0.10"
 hmac = "0.12"
 
-# 检测、GeoIP 与临时文件 (M4)
-maxminddb = "0.24"
+# v0.8.1：低驻留内存分配器与 OS 页回收
+mimalloc = { version = "0.1", default-features = false }
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
+libc = "0.2"
+
+# 检测、GeoIP 与临时文件 (M4)；v0.8.1 启用 mmap 零堆映射 GeoLite2 mmdb
+maxminddb = { version = "0.24", features = ["mmap"] }
 tempfile = "3.13"
 
 # 内核自动供给（mihomo / sing-box 自动下载解压）

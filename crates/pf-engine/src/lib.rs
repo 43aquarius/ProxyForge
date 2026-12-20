@@ -11,7 +11,7 @@ use pf_converter::{Base64Converter, ClashConverter, SingBoxConverter};
 use pf_core::config::{CollectorConfig, FilterConfig, OutputProfile};
 use pf_core::{
     AppConfig, CheckedNode, Collector, Converter, CoreError, CoreResult, NodeFingerprint,
-    NodeIR, Parser, RawPayload, CheckStage,
+    NodeIR, RawPayload, CheckStage,
 };
 use pf_parser::{Deduplicator, UnifiedParser};
 use pf_publisher::build_publishers;
@@ -236,7 +236,8 @@ impl Engine {
             &self.config.collectors,
             self.config.proxy_url.as_deref(),
         );
-        let (tx, mut rx) = mpsc::channel::<RawPayload>(256);
+        // v0.8.1：收紧背压通道容量（256 -> 8），限制在途原始订阅体数量以压低峰值堆占用
+        let (tx, mut rx) = mpsc::channel::<RawPayload>(8);
         let failed_sources = Arc::new(AtomicUsize::new(0));
 
         let mut join_handles = Vec::with_capacity(collectors.len());
@@ -278,17 +279,16 @@ impl Engine {
         }
 
         while let Some(payload) = rx.recv().await {
-            let parsed = parser.parse(&payload);
-            collected_raw_nodes += parsed.len();
-            for node in parsed {
-                if dedup.insert(node.fingerprint) {
-                    unique_nodes.push(node);
-                }
-            }
+            collected_raw_nodes += parser.parse_into_dedup(&payload, &dedup, &mut unique_nodes);
+            drop(payload);
         }
         for h in join_handles {
             let _ = h.await;
         }
+        // v0.8.1：采集完成后立即释放去重集合与多余容量，并在进入检测前向 OS 归还峰值堆页
+        drop(dedup);
+        unique_nodes.shrink_to_fit();
+        pf_core::memory::reclaim_memory("after_collect");
 
         let t_collect_end = Utc::now();
         let collect_secs = round2((t_collect_end - t_collect_start).num_milliseconds() as f64 / 1000.0);
@@ -465,6 +465,7 @@ impl Engine {
 
         // G6: 战报落盘 + 心跳追加（对齐军火库会话 last-run.json / heartbeat 语义）
         self.persist_report("run", &serde_json::to_value(&report).unwrap_or(serde_json::Value::Null), library_nodes);
+        pf_core::memory::reclaim_memory("after_run");
 
         Ok((report, checked_nodes))
     }
@@ -783,6 +784,7 @@ impl Engine {
             published = ?files,
             "library rendered (cross-run merged arsenal)"
         );
+        pf_core::memory::reclaim_memory("after_library");
         Ok(node_count)
     }
 
@@ -825,11 +827,8 @@ impl Engine {
                     content,
                     fetched_at: Utc::now(),
                 };
-                for node in parser.parse(&payload) {
-                    if dedup.insert(node.fingerprint) {
-                        parsed_nodes.push(node);
-                    }
-                }
+                let _ = parser.parse_into_dedup(&payload, &dedup, &mut parsed_nodes);
+                drop(payload);
             }
         }
         let parsed = parsed_nodes.len();
@@ -985,6 +984,7 @@ impl Engine {
             &serde_json::to_value(&report).unwrap_or(serde_json::Value::Null),
             library_nodes,
         );
+        pf_core::memory::reclaim_memory("after_ingest");
 
         Ok(report)
     }
@@ -1124,6 +1124,7 @@ async fn cron_loop(engine: Arc<Engine>, schedule: Schedule) {
         if let Err(e) = engine.run_once().await {
             error!(error = %e, "scheduled run failed");
         }
+        pf_core::memory::reclaim_memory("after_cron_run");
     }
 }
 

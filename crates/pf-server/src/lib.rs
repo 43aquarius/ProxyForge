@@ -87,6 +87,7 @@ pub async fn serve(engine: Arc<Engine>, run_on_start: bool, open_browser: bool) 
                 Err(e) => error!(error = %e, "startup run failed"),
             }
             *bg.running.write().await = false;
+            pf_core::memory::reclaim_memory("server_after_startup_run");
         });
     }
 
@@ -418,6 +419,7 @@ async fn handle_trigger(
             Err(e) => error!(error = %e, "manual trigger failed"),
         }
         *bg_state.running.write().await = false;
+        pf_core::memory::reclaim_memory("server_after_trigger_run");
     });
 
     (StatusCode::ACCEPTED, "Pipeline run triggered").into_response()
@@ -495,6 +497,13 @@ async fn handle_metrics(State(state): State<AppState>) -> Response {
         for (fmt, cnt) in hits.iter() {
             body.push_str(&format!("proxyforge_sub_fetch_total{{format=\"{fmt}\"}} {cnt}\n"));
         }
+    }
+    if let Some(mem) = pf_core::memory::current_rss() {
+        body.push_str(&format!(
+            "# HELP proxyforge_process_rss_bytes Resident set size (VmRSS) in bytes\n             # TYPE proxyforge_process_rss_bytes gauge\n             proxyforge_process_rss_bytes {}\n             # HELP proxyforge_process_rss_anon_bytes Anonymous heap/stack RSS (RssAnon) in bytes\n             # TYPE proxyforge_process_rss_anon_bytes gauge\n             proxyforge_process_rss_anon_bytes {}\n",
+            mem.vm_rss_kb * 1024,
+            mem.rss_anon_kb * 1024
+        ));
     }
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }

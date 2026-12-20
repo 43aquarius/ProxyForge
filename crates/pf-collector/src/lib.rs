@@ -196,6 +196,35 @@ async fn select_fastest_mirror(client: &reqwest::Client, has_proxy: bool) -> Mir
     winner
 }
 
+/// 单订阅响应体上限（8 MiB）：防止异常巨型文件撑爆峰值堆内存
+const MAX_SUB_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+async fn read_text_capped(mut resp: reqwest::Response, max_bytes: usize) -> Result<String, String> {
+    if let Some(len) = resp.content_length() {
+        if len as usize > max_bytes {
+            debug!(content_length = len, max_bytes, "capping oversized subscription body");
+        }
+    }
+    let init_cap = resp
+        .content_length()
+        .map(|l| (l as usize).min(max_bytes).min(256 * 1024))
+        .unwrap_or(16 * 1024);
+    let mut buf = Vec::with_capacity(init_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        if chunk.len() <= remaining {
+            buf.extend_from_slice(&chunk);
+        } else {
+            buf.extend_from_slice(&chunk[..remaining]);
+            break;
+        }
+    }
+    Ok(String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
 async fn fetch_text_fast(
     client: &reqwest::Client,
     url: &str,
@@ -203,7 +232,7 @@ async fn fetch_text_fast(
 ) -> Result<String, String> {
     if has_proxy || !url.starts_with("https://raw.githubusercontent.com/") {
         return match client.get(url).send().await {
-            Ok(r) if r.status().is_success() => r.text().await.map_err(|e| e.to_string()),
+            Ok(r) if r.status().is_success() => read_text_capped(r, MAX_SUB_BODY_BYTES).await,
             Ok(r) => Err(format!("HTTP {} ({url})", r.status())),
             Err(e) => Err(format!("{e} ({url})")),
         };
@@ -220,7 +249,7 @@ async fn fetch_text_fast(
         let cand = mirror.rewrite_raw_url(url);
         match client.get(&cand).send().await {
             Ok(resp) if resp.status().is_success() => {
-                match resp.text().await {
+                match read_text_capped(resp, MAX_SUB_BODY_BYTES).await {
                     Ok(text) => {
                         if text.trim().len() >= 20 {
                             return Ok(text);
@@ -368,7 +397,7 @@ impl Collector for AutoPoolCollector {
         }
 
         let health = Arc::new(std::sync::Mutex::new(health));
-        let sem = Arc::new(Semaphore::new(24));
+        let sem = Arc::new(Semaphore::new(6));
         let total_sources = sources.len();
         let mut handles = Vec::with_capacity(total_sources);
 
@@ -896,6 +925,7 @@ impl Collector for GithubSearchCollector {
                     .map(|dt| (Utc::now() - dt.with_timezone(&Utc)) < chrono::Duration::days(7))
                     .unwrap_or(false);
                 if fresh {
+                    let cache_sem = Arc::new(Semaphore::new(4));
                     let mut handles = Vec::new();
                     for url in cache
                         .urls
@@ -903,10 +933,12 @@ impl Collector for GithubSearchCollector {
                         .filter(|u| !is_blacklisted_url(u))
                         .take(12)
                     {
+                    let permit = cache_sem.clone().acquire_owned().await.unwrap();
                     let c = self.client.clone();
                     let tx = tx.clone();
                     let has_proxy = self.has_proxy;
                     handles.push(tokio::spawn(async move {
+                        let _permit = permit;
                         if let Ok(content) = fetch_text_fast(&c, &url, has_proxy).await {
                             let _ = tx
                                 .send(RawPayload {
